@@ -23,7 +23,33 @@ import (
 const probeOnlineWindow = 60 * time.Second
 
 // latestUserAgentVersion 与 userAgent 分支保持同步。
-const latestUserAgentVersion = "1.14"
+const latestUserAgentVersion = "1.15"
+
+// isOlderAgentVersion 比较形如 "1.14" 与 "1.15" 的点分版本号，仅在 cur 严格低于 latest 时返回 true。
+func isOlderAgentVersion(cur, latest string) bool {
+	cParts := strings.Split(strings.TrimPrefix(strings.TrimSpace(cur), "v"), ".")
+	lParts := strings.Split(strings.TrimPrefix(strings.TrimSpace(latest), "v"), ".")
+	if len(cParts) == 0 || cParts[0] == "" || len(lParts) == 0 || lParts[0] == "" {
+		return false
+	}
+	n := len(cParts)
+	if len(lParts) > n {
+		n = len(lParts)
+	}
+	for i := 0; i < n; i++ {
+		var cv, lv int
+		if i < len(cParts) {
+			cv, _ = strconv.Atoi(cParts[i])
+		}
+		if i < len(lParts) {
+			lv, _ = strconv.Atoi(lParts[i])
+		}
+		if cv != lv {
+			return cv < lv
+		}
+	}
+	return false
+}
 
 type probeNode struct {
 	ID     int    `json:"id"`
@@ -329,7 +355,7 @@ func ProbeList(c *gin.Context) {
 			"clashGroup":     cGroup, "clashNow": cNow,
 			"online": online, "lastSeenAt": p.LastSeenAt, "version": p.Version,
 			"latestVersion":   latestUserAgentVersion,
-			"updateAvailable": p.Version != "" && p.Version != latestUserAgentVersion,
+			"updateAvailable": isOlderAgentVersion(p.Version, latestUserAgentVersion),
 		})
 	}
 	c.JSON(200, gin.H{"code": "00000", "data": items, "msg": "用户 Agent 列表"})
