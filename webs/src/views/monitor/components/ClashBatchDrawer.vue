@@ -22,6 +22,7 @@ const props = defineProps<{
   modelValue: boolean;
   probes: Probe[];
   activeProbeId?: number;
+  inline?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -371,16 +372,24 @@ function unlockBadge(raw?: string): { text: string; tone: "ok" | "warn" | "bad" 
 }
 
 watch(
-  () => props.modelValue,
-  (val) => {
-    if (val) {
-      selectedProbeId.value =
-        props.activeProbeId || onlineProbes.value[0]?.id;
-      void fetchStatus();
-    } else {
+  [() => props.modelValue, () => onlineProbes.value.length],
+  ([val, onlineLen]) => {
+    if (val && onlineLen > 0) {
+      if (
+        !selectedProbeId.value ||
+        !onlineProbes.value.some((p) => p.id === selectedProbeId.value)
+      ) {
+        selectedProbeId.value =
+          props.activeProbeId || onlineProbes.value[0]?.id;
+      }
+      if (!status.value && !loadingStatus.value) {
+        void fetchStatus();
+      }
+    } else if (!val) {
       stopBatchPoll();
     }
-  }
+  },
+  { immediate: true }
 );
 
 onBeforeUnmount(() => {
@@ -389,11 +398,19 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <UiDrawer
-    v-model="open"
-    title="Clash 联动 · 全节点真测速与解锁"
-    size="min(980px, 96vw)"
-    append-to-body
+  <component
+    :is="inline ? 'div' : UiDrawer"
+    v-bind="
+      inline
+        ? { class: 'clash-inline-host' }
+        : {
+            modelValue: open,
+            'onUpdate:modelValue': (v: boolean) => (open = v),
+            title: 'Clash 联动 · 全节点真测速与解锁',
+            size: 'min(980px, 96vw)',
+            appendToBody: true,
+          }
+    "
   >
     <div class="clash-shell">
       <header class="clash-bar">
@@ -648,10 +665,10 @@ onBeforeUnmount(() => {
       </section>
 
       <div v-else-if="!batchRunning && status?.connected" class="empty-stage">
-        点击「一键全节点实测」自动轮切并测量全部 {{ status.proxies?.length || 0 }} 个节点的真实带宽与解锁
+        点击「一键全节点实测」自动轮切并测量全部 {{ activeGroupProxies.length || status.proxies?.length || 0 }} 个节点的真实带宽、UDP/NAT 与解锁
       </div>
     </div>
-  </UiDrawer>
+  </component>
 </template>
 
 <style scoped>

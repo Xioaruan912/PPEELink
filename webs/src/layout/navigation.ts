@@ -46,13 +46,13 @@ const META: Record<string, { icon: Component; hint?: string; label?: string }> =
     },
     "/monitor/workspace": {
       icon: IconFiles,
-      label: "服务器管理",
-      hint: "WebShell 终端、远程文件与 Docker 容器管理",
+      label: "主机工作台",
+      hint: "WebShell 终端、文件、Docker 与内核安全一体化管理",
     },
     "/monitor/user-agent": {
       icon: IconGauge,
-      label: "用户 Agent",
-      hint: "从你的本机按需实测到各节点服务器的连通性与延迟",
+      label: "本机 Clash 与 Agent",
+      hint: "本机 Clash 多策略组联动、UDP/NAT 与全节点实测",
     },
     "/network": { icon: IconNodes },
     "/network/traceroute": {
@@ -73,8 +73,8 @@ const META: Record<string, { icon: Component; hint?: string; label?: string }> =
     },
     "/subcription/diagnostic": {
       icon: IconFlask,
-      label: "故障诊断",
-      hint: "一键定位 Reality / HY2 连接异常",
+      label: "网络诊断",
+      hint: "故障诊断、解锁与可达、路由追踪与吞吐互测",
     },
     "/subcription/nodes": {
       icon: IconNodes,
@@ -105,8 +105,8 @@ const META: Record<string, { icon: Component; hint?: string; label?: string }> =
     },
     "/template/builder": {
       icon: IconSliders,
-      label: "分流编排",
-      hint: "勾选规则分类、拖拽策略分组",
+      label: "模板与规则",
+      hint: "分流编排、配置模板与规则仓库一体化管理",
     },
     "/template/rules": {
       icon: IconBooks,
@@ -168,27 +168,45 @@ export function flattenNavigation(items: NavigationItem[]): NavigationItem[] {
   );
 }
 
-// 7-domain IA: 订阅 → 代理 → Agent → 网络测试 → 概览 → 模板分组 → 系统设置.
+// Absorbed sub-routes stay directly routable by URL/bookmark, but collapse into
+// their parent tabbed Hub in the sidebar when the Hub itself is permitted.
+const HUB_ABSORBED: Record<string, string> = {
+  "/test/index": "/subcription/diagnostic",
+  "/network/traceroute": "/subcription/diagnostic",
+  "/network/throughput": "/subcription/diagnostic",
+  "/template/list": "/template/builder",
+  "/template/rules": "/template/builder",
+};
+
+// 4-domain consolidated IA: 订阅与分流 → 服务器 → 本机与诊断 → 系统.
 const GROUPS = [
   {
-    label: "订阅",
+    label: "订阅与分流",
     icon: IconSubs,
-    paths: ["/subcription/subs", "/my/subscriptions", "/subcription/nodes"],
+    paths: [
+      "/subcription/subs",
+      "/my/subscriptions",
+      "/subcription/nodes",
+      "/template/builder",
+      "/template/list",
+      "/template/rules",
+    ],
   },
   {
-    label: "代理",
-    icon: IconNodes,
-    paths: ["/subcription/servers", "/subcription/relays"],
-  },
-  {
-    label: "Agent",
+    label: "服务器",
     icon: IconServer,
-    paths: ["/monitor/index", "/monitor/workspace", "/monitor/user-agent"],
+    paths: [
+      "/subcription/servers",
+      "/subcription/relays",
+      "/monitor/index",
+      "/monitor/workspace",
+    ],
   },
   {
-    label: "网络测试",
+    label: "本机与诊断",
     icon: IconFlask,
     paths: [
+      "/monitor/user-agent",
       "/subcription/diagnostic",
       "/test/index",
       "/network/traceroute",
@@ -196,24 +214,24 @@ const GROUPS = [
     ],
   },
   {
-    label: "概览",
-    icon: IconChartLine,
-    paths: ["/dashboard", "/monitor/website"],
-  },
-  {
-    label: "模板分组",
-    icon: IconCode,
-    paths: ["/template/builder", "/template/list", "/template/rules"],
-  },
-  {
-    label: "系统设置",
+    label: "系统",
     icon: IconGear,
-    paths: ["/system/users", "/system/settings"],
+    paths: [
+      "/dashboard",
+      "/monitor/website",
+      "/system/users",
+      "/system/settings",
+    ],
   },
 ];
 
 export function organizeNavigation(items: NavigationItem[]): NavigationItem[] {
-  const leaves = flattenNavigation(items);
+  const allLeaves = flattenNavigation(items);
+  const present = new Set(allLeaves.map((l) => l.path));
+  const leaves = allLeaves.filter((leaf) => {
+    const hub = HUB_ABSORBED[leaf.path];
+    return !hub || !present.has(hub);
+  });
   const used = new Set<string>();
   const result: NavigationItem[] = [];
   for (const group of GROUPS) {

@@ -10,12 +10,15 @@ import gsap from "gsap";
 import IconTerminal from "~icons/ph/terminal-window";
 import IconFolder from "~icons/ph/folder-open";
 import IconCube from "~icons/ph/cube";
+import IconShield from "~icons/ph/shield-check";
 import IconRefresh from "~icons/ph/arrows-clockwise";
 import { UiButton, UiSkeleton, EmptyState } from "@/ui";
 import { getMonitors, type MonitorItem } from "@/api/monitor";
+import { listProxyServers, type ProxyServer } from "@/api/proxy";
 import ServerFiles from "./ServerFiles.vue";
 import ServerDocker from "./ServerDocker.vue";
 import MonitorTerminal from "./MonitorTerminal.vue";
+import ServerOpsDrawer from "@/views/subcription/servers/ServerOpsDrawer.vue";
 
 defineOptions({ name: "MonitorWorkspace" });
 
@@ -29,31 +32,69 @@ const error = ref("");
 const items = ref<MonitorItem[]>([]);
 const offline = ref(!navigator.onLine);
 
-type WorkspaceTab = "terminal" | "files" | "docker";
+type WorkspaceTab = "terminal" | "files" | "docker" | "ops";
 const tab = computed<WorkspaceTab>(() => {
   if (route.query.tab === "docker") return "docker";
   if (route.query.tab === "terminal") return "terminal";
+  if (route.query.tab === "ops") return "ops";
   return "files";
 });
 
+const proxyServers = ref<ProxyServer[]>([]);
+const loadingOpsServers = ref(false);
+async function loadProxyServers() {
+  if (loadingOpsServers.value) return;
+  loadingOpsServers.value = true;
+  try {
+    const res = await listProxyServers();
+    proxyServers.value = res.data || [];
+  } catch {
+    // 静默忽略，页面已有主列表错误提示
+  } finally {
+    loadingOpsServers.value = false;
+  }
+}
+
 const id = computed(() => {
   const raw = route.query.id;
-  return typeof raw === "string" && /^[1-9]\d*$/.test(raw) ? Number(raw) : 0;
+  if (typeof raw === "string" && /^[1-9]\d*$/.test(raw)) return Number(raw);
+  const rawServer = route.query.server;
+  if (typeof rawServer === "string" && /^[1-9]\d*$/.test(rawServer)) {
+    const sid = Number(rawServer);
+    const matched = items.value.find((m) => Number(m.proxyServerId) === sid);
+    if (matched) return matched.id;
+  }
+  return 0;
 });
 
 const selected = computed(() =>
   items.value.find((item) => item.id === id.value)
 );
 
+const activeProxyServer = computed<ProxyServer | null>(() => {
+  const pid = Number(selected.value?.proxyServerId || 0);
+  if (!pid) return null;
+  return proxyServers.value.find((s) => Number(s.id) === pid) || null;
+});
+
 const visitedFiles = ref(tab.value === "files");
 const visitedDocker = ref(tab.value === "docker");
+const visitedOps = ref(tab.value === "ops");
 const files = ref<InstanceType<typeof ServerFiles>>();
 const terminalVisible = ref(false);
 
-watch(tab, (value) => {
-  if (value === "files") visitedFiles.value = true;
-  if (value === "docker") visitedDocker.value = true;
-});
+watch(
+  tab,
+  (value) => {
+    if (value === "files") visitedFiles.value = true;
+    if (value === "docker") visitedDocker.value = true;
+    if (value === "ops") {
+      visitedOps.value = true;
+      if (!proxyServers.value.length) void loadProxyServers();
+    }
+  },
+  { immediate: true }
+);
 
 async function load() {
   phase.value = "loading";
@@ -274,6 +315,17 @@ onBeforeUnmount(() => {
             <IconCube aria-hidden="true" />
             <span>Docker 容器</span>
           </button>
+          <button
+            type="button"
+            role="tab"
+            class="mode-tab"
+            :class="{ 'is-active': tab === 'ops' }"
+            :aria-selected="tab === 'ops'"
+            @click="chooseTab('ops')"
+          >
+            <IconShield aria-hidden="true" />
+            <span>内核与安全</span>
+          </button>
         </nav>
       </div>
 
@@ -358,6 +410,24 @@ onBeforeUnmount(() => {
               :key="`docker-${id}`"
               :id="id"
               :offline="offline"
+            />
+          </div>
+
+          <div v-if="visitedOps" v-show="tab === 'ops'" class="ops-tab-stage">
+            <UiSkeleton v-if="loadingOpsServers && !activeProxyServer" :lines="4" height="54px" />
+            <ServerOpsDrawer
+              v-else-if="activeProxyServer"
+              :key="`ops-${activeProxyServer.id}`"
+              :model-value="tab === 'ops'"
+              :server="activeProxyServer"
+              inline
+              @refresh="loadProxyServers"
+            />
+            <EmptyState
+              v-else
+              size="section"
+              title="暂无内核运维信息"
+              description="该主机未找到对应的 Agent 代理记录，请刷新后重试。"
             />
           </div>
         </template>

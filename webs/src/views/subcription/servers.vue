@@ -8,6 +8,8 @@ import {
   reactive,
   ref,
 } from "vue";
+import { useRouter } from "vue-router";
+const router = useRouter();
 import IconPlus from "~icons/ph/plus";
 import IconCloud from "~icons/ph/cloud-arrow-up";
 import IconTerminal from "~icons/ph/terminal-window";
@@ -728,6 +730,18 @@ function formatUnlockBadge(it: ServerUnlockItem) {
                 :icon="IconPencil"
                 @click="openServer(s)"
                 >实例设置</UiButton
+              >
+              <UiButton
+                v-if="s.kind === 'agent' && s.online"
+                variant="ghost"
+                size="sm"
+                @click="
+                  router.push({
+                    path: '/monitor/workspace',
+                    query: { server: String(s.id), tab: 'ops' },
+                  })
+                "
+                >主机工作台 ↗</UiButton
               >
             </div>
           </footer>

@@ -20,6 +20,7 @@ import {
 const props = defineProps<{
   modelValue: boolean;
   server: ProxyServer | null;
+  inline?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -281,16 +282,25 @@ watch(
       moveSegThumb(false);
       void fetchLogs();
     }
-  }
+  },
+  { immediate: true }
 );
 </script>
 
 <template>
-  <UiDrawer
-    v-model="visible"
-    :title="server ? `内核运维 · ${server.name}` : '内核运维'"
-    size="min(780px, 100vw)"
-    append-to-body
+  <component
+    :is="inline ? 'div' : UiDrawer"
+    v-bind="
+      inline
+        ? { class: 'ops-inline-host' }
+        : {
+            modelValue: visible,
+            'onUpdate:modelValue': (v: boolean) => (visible = v),
+            title: server ? `内核运维 · ${server.name}` : '内核运维',
+            size: 'min(780px, 100vw)',
+            appendToBody: true,
+          }
+    "
   >
     <div v-if="server" class="ops-shell">
       <!-- Top Segmented Switch + Live Host Pill -->
@@ -723,7 +733,7 @@ watch(
         </section>
       </div>
     </div>
-  </UiDrawer>
+  </component>
 </template>
 
 <style scoped>

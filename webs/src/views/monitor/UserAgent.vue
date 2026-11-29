@@ -102,7 +102,7 @@ const sparklines = ref<SparklinesResponse | null>(null);
 const detailOpen = ref(false);
 const detailNode = ref<DetailNodeTarget | null>(null);
 const managerOpen = ref(false);
-const clashOpen = ref(false);
+const uaViewTab = ref<"clash" | "direct">("clash");
 const query = ref("");
 const statusFilter = ref<"all" | "ok" | "fail" | "untested">("all");
 let autoRefreshTimer: ReturnType<typeof setInterval> | null = null;
@@ -608,13 +608,6 @@ onBeforeUnmount(() => {
         />
         <UiButton
           variant="ghost"
-          :disabled="!hasOnlineProbe"
-          @click="clashOpen = true"
-        >
-          Clash 联动
-        </UiButton>
-        <UiButton
-          variant="ghost"
           :icon="Setting"
           @click="managerOpen = true"
         >
@@ -627,6 +620,7 @@ onBeforeUnmount(() => {
           添加设备
         </UiButton>
         <UiButton
+          v-if="uaViewTab === 'direct'"
           variant="primary"
           :icon="VideoPlay"
           :loading="probingAll"
@@ -646,6 +640,49 @@ onBeforeUnmount(() => {
 
     <span class="top-rule" data-top-rule aria-hidden="true"></span>
 
+    <!-- Unified Workbench Tabs: 本机 Clash 控制台 / 设备与直连实测 -->
+    <nav class="ua-tabs" role="tablist" aria-label="用户 Agent 工作台">
+      <button
+        type="button"
+        role="tab"
+        class="ua-tab"
+        :class="{ 'is-active': uaViewTab === 'clash' }"
+        :aria-selected="uaViewTab === 'clash'"
+        @click="uaViewTab = 'clash'"
+      >
+        <span>本机 Clash 控制台</span>
+        <span class="ua-tab-sub">策略组 · UDP/NAT · 测速解锁 · 体检</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="ua-tab"
+        :class="{ 'is-active': uaViewTab === 'direct' }"
+        :aria-selected="uaViewTab === 'direct'"
+        @click="uaViewTab = 'direct'"
+      >
+        <span>设备与直连实测</span>
+        <span class="ua-tab-sub mono">{{ onlineProbes.length }}/{{ probes.length }}</span>
+      </button>
+    </nav>
+
+    <!-- Tab 1: Inline Clash Workbench -->
+    <section v-show="uaViewTab === 'clash'" class="ua-clash-stage">
+      <ClashBatchDrawer
+        v-if="hasOnlineProbe"
+        :model-value="uaViewTab === 'clash'"
+        :probes="probes"
+        :active-probe-id="selectedProbeId || undefined"
+        inline
+        @refresh="refreshAll"
+      />
+      <div v-else class="ua-clash-empty">
+        <p>请先在本机启动用户 Agent，上线后即可在此直接控制 Clash 策略组、刷新订阅并实测全节点带宽与 UDP/NAT。</p>
+        <UiButton variant="ghost" @click="uaViewTab = 'direct'">查看设备与安装命令</UiButton>
+      </div>
+    </section>
+
+    <div v-show="uaViewTab === 'direct'" class="ua-direct-stage">
     <!-- Section 1: 本机设备卡片 -->
     <section class="ua-section" aria-label="本机设备">
       <div
@@ -1136,6 +1173,7 @@ onBeforeUnmount(() => {
       </div>
     </UiDialog>
     <!-- 7天精度延迟曲线详情抽屉 -->
+    </div>
     <LatencyDetailModal
       v-model="detailOpen"
       :node="detailNode"
@@ -1149,22 +1187,84 @@ onBeforeUnmount(() => {
       @refresh="refreshAll"
       @reset-token="handleResetToken"
     />
-
-    <!-- Clash 外部控制与全节点批量实测抽屉 -->
-    <ClashBatchDrawer
-      v-model="clashOpen"
-      :probes="probes"
-      :active-probe-id="selectedProbeId || undefined"
-      @refresh="refreshAll"
-    />
   </div>
 </template>
 
 <style scoped>
 .ua-gallery {
   display: grid;
-  gap: 28px;
+  gap: 24px;
   padding-bottom: 32px;
+}
+
+.ua-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 24px;
+  border-bottom: 1px solid var(--c-line);
+}
+
+.ua-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0 12px;
+  border: none;
+  background: transparent;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--c-muted);
+  cursor: pointer;
+  transition: color 0.16s ease;
+}
+
+.ua-tab:hover,
+.ua-tab.is-active {
+  color: var(--c-ink);
+}
+
+.ua-tab.is-active {
+  font-weight: 600;
+}
+
+.ua-tab.is-active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--c-ink);
+  border-radius: 2px;
+}
+
+.ua-tab-sub {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--c-muted);
+}
+
+.ua-direct-stage {
+  display: grid;
+  gap: 28px;
+}
+
+.ua-clash-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 24px;
+  border-radius: 14px;
+  border: 1px dashed var(--c-line);
+  color: var(--c-muted);
+  font-size: 13.5px;
+}
+
+.ua-clash-empty p {
+  margin: 0;
 }
 
 .ua-masthead {
