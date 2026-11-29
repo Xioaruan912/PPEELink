@@ -9,20 +9,30 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
+type clashGroupSummary struct {
+	Name    string   `json:"name"`
+	Now     string   `json:"now"`
+	Proxies []string `json:"proxies,omitempty"`
+}
+
 type clashStatus struct {
-	Connected  bool     `json:"connected"`
-	Controller string   `json:"controller,omitempty"`
-	Version    string   `json:"version,omitempty"`
-	Group      string   `json:"group,omitempty"`
-	Current    string   `json:"current,omitempty"`
-	Proxies    []string `json:"proxies,omitempty"`
-	Error      string   `json:"error,omitempty"`
+	Connected  bool                `json:"connected"`
+	Controller string              `json:"controller,omitempty"`
+	Version    string              `json:"version,omitempty"`
+	Mode       string              `json:"mode,omitempty"`
+	Group      string              `json:"group,omitempty"`
+	Current    string              `json:"current,omitempty"`
+	Proxies    []string            `json:"proxies,omitempty"`
+	Groups     []clashGroupSummary `json:"groups,omitempty"`
+	Providers  []string            `json:"providers,omitempty"`
+	Error      string              `json:"error,omitempty"`
 }
 
 type clashNodeTestResult struct {
@@ -31,6 +41,9 @@ type clashNodeTestResult struct {
 	Country      string  `json:"country,omitempty"`
 	TTFBMs       int     `json:"ttfbMs"`
 	DownloadMbps float64 `json:"downloadMbps"`
+	UDPOK        bool    `json:"udpOk,omitempty"`
+	UDPIP        string  `json:"udpIp,omitempty"`
+	NATType      string  `json:"natType,omitempty"`
 	ChatGPT      string  `json:"chatgpt"`
 	Claude       string  `json:"claude"`
 	Gemini       string  `json:"gemini"`
@@ -253,15 +266,107 @@ func detectClashStatus(ctx context.Context) clashStatus {
 		}
 	}
 
+	var groups []clashGroupSummary
+	for name, g := range parsed.Proxies {
+		if !strings.EqualFold(g.Type, "Selector") || strings.EqualFold(name, "GLOBAL") {
+			continue
+		}
+		real := filterReal(g.All)
+		if len(real) == 0 {
+			continue
+		}
+		groups = append(groups, clashGroupSummary{
+			Name:    name,
+			Now:     g.Now,
+			Proxies: real,
+		})
+	}
+	sort.Slice(groups, func(i, j int) bool {
+		if groups[i].Name == bestGroup {
+			return true
+		}
+		if groups[j].Name == bestGroup {
+			return false
+		}
+		return groups[i].Name < groups[j].Name
+	})
+
+	rtCfg := getClashRuntimeConfig(ctx, baseURL, sec)
+	providers := listClashHTTPProviders(ctx, baseURL, sec)
+
 	st := clashStatus{
 		Connected:  true,
 		Controller: baseURL,
 		Version:    ver,
+		Mode:       rtCfg.Mode,
 		Group:      bestGroup,
 		Current:    bestNow,
 		Proxies:    bestProxies,
+		Groups:     groups,
+		Providers:  providers,
 	}
 	return st
+}
+
+func listClashHTTPProviders(ctx context.Context, controller, sec string) []string {
+	client := clashHTTPClient(1500 * time.Millisecond)
+	resp, err := clashDoRequest(ctx, client, http.MethodGet, controller+"/providers/proxies", sec, nil)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	var parsed struct {
+		Providers map[string]struct {
+			VehicleType string `json:"vehicleType"`
+		} `json:"providers"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&parsed) != nil {
+		return nil
+	}
+	var out []string
+	for name, p := range parsed.Providers {
+		if strings.EqualFold(p.VehicleType, "HTTP") {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func refreshClashProviders(ctx context.Context) (clashStatus, int, error) {
+	st := detectClashStatus(ctx)
+	if !st.Connected || st.Controller == "" {
+		return st, 0, fmt.Errorf("未检测到本机 Clash / Mihomo 外部控制接口")
+	}
+	if len(st.Providers) == 0 {
+		return st, 0, nil
+	}
+	_, sec := clashCandidates()
+	client := clashHTTPClient(8 * time.Second)
+	refreshed := 0
+	var lastErr error
+	for _, name := range st.Providers {
+		endpoint := fmt.Sprintf("%s/providers/proxies/%s", st.Controller, url.PathEscape(name))
+		resp, err := clashDoRequest(ctx, client, http.MethodPut, endpoint, sec, nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		resp.Body.Close()
+		if resp.StatusCode < 300 {
+			refreshed++
+		} else {
+			lastErr = fmt.Errorf("provider %s HTTP %d", name, resp.StatusCode)
+		}
+	}
+	updated := detectClashStatus(ctx)
+	if refreshed == 0 && lastErr != nil {
+		return updated, 0, lastErr
+	}
+	return updated, refreshed, nil
 }
 
 func switchClashProxy(ctx context.Context, group, targetNode string) (clashStatus, error) {
@@ -315,6 +420,7 @@ func switchClashProxy(ctx context.Context, group, targetNode string) (clashStatu
 type clashRuntimeConfig struct {
 	Mode      string `json:"mode"`
 	Port      int    `json:"port"`
+	SocksPort int    `json:"socks-port"`
 	MixedPort int    `json:"mixed-port"`
 }
 
@@ -551,7 +657,8 @@ func runClashBatchTest(ctx context.Context, group string, requested []string, on
 		// Fresh HTTP client per node routed explicitly through Clash's local mixed/http port
 		// so pooled TCP/TLS connections never stay pinned to the previous node or leak to direct NIC.
 		client := newClashBatchHTTPClient(st.Controller, rtCfg, 9*time.Second)
-		items = append(items, testSingleClashNode(ctx, client, nodeName))
+		socksAddr := socksAddrFromClash(st.Controller, rtCfg)
+		items = append(items, testSingleClashNode(ctx, client, socksAddr, nodeName))
 		if onProgress != nil {
 			snapshot := make([]clashNodeTestResult, len(items))
 			copy(snapshot, items)
@@ -570,13 +677,26 @@ func runClashBatchTest(ctx context.Context, group string, requested []string, on
 	}
 }
 
-func testSingleClashNode(ctx context.Context, client *http.Client, nodeName string) clashNodeTestResult {
+func testSingleClashNode(ctx context.Context, client *http.Client, socksAddr, nodeName string) clashNodeTestResult {
 	res := clashNodeTestResult{Name: nodeName}
 
-	// 1. Parallel: quick egress + 6 core AI/streaming unlock checks (max 4.5s).
+	// 1. Parallel: quick egress + UDP/NAT STUN check + 6 core AI/streaming unlock checks (max 4.5s).
 	uCtx, cancelU := context.WithTimeout(ctx, 4500*time.Millisecond)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
+
+	if socksAddr != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			udpOK, udpIP, natType := probeSocks5UDPNAT(uCtx, socksAddr)
+			mu.Lock()
+			res.UDPOK = udpOK
+			res.UDPIP = udpIP
+			res.NATType = natType
+			mu.Unlock()
+		}()
+	}
 
 	wg.Add(1)
 	go func() {

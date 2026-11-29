@@ -23,7 +23,7 @@ import (
 	"github.com/sagernet/quic-go"
 )
 
-const agentVersion = "1.14"
+const agentVersion = "1.15"
 
 type userAgentConfigPatch struct {
 	PanelURL       string `json:"panelUrl,omitempty"`
@@ -359,6 +359,35 @@ func main() {
 				Status: &st,
 				Group:  st.Group,
 			})
+		case "clash-reload":
+			if !allowClash {
+				_ = sendJSONReport(ctx, client, panelURL+"/api/v1/probe/clash-report", tok, clashReportPayload{
+					JobID: jobID, Action: "clash-reload", Error: "该设备已关闭 Clash 外部控制权限",
+				})
+				continue
+			}
+			if job.ClashAPI != "" || job.ClashSecret != "" {
+				if job.ClashAPI != "" {
+					savedClashAPI = strings.TrimSpace(job.ClashAPI)
+				}
+				if job.ClashSecret != "" {
+					savedClashSecret = strings.TrimSpace(job.ClashSecret)
+				}
+				setClashConfig(savedClashAPI, savedClashSecret)
+			}
+			rCtx, cancel := context.WithTimeout(ctx, 14*time.Second)
+			st, _, rErr := refreshClashProviders(rCtx)
+			cancel()
+			payload := clashReportPayload{
+				JobID:  jobID,
+				Action: "clash-reload",
+				Status: &st,
+				Group:  st.Group,
+			}
+			if rErr != nil {
+				payload.Error = rErr.Error()
+			}
+			_ = sendJSONReport(ctx, client, panelURL+"/api/v1/probe/clash-report", tok, payload)
 		case "clash-switch":
 			if !allowClash {
 				_ = sendJSONReport(ctx, client, panelURL+"/api/v1/probe/clash-report", tok, clashReportPayload{
