@@ -8,6 +8,7 @@ import {
   getProbeClashBatchStatus,
   getProbeClashStatus,
   pushProbeConfig,
+  reloadProbeClashProviders,
   runProbeNetDiag,
   startProbeClashBatch,
   switchProbeClashNode,
@@ -36,6 +37,8 @@ const open = computed({
 const onlineProbes = computed(() => props.probes.filter((p) => p.online));
 const selectedProbeId = ref<number | undefined>(undefined);
 const loadingStatus = ref(false);
+const reloadingProviders = ref(false);
+const selectedGroup = ref("");
 const switchingNode = ref("");
 const batchRunning = ref(false);
 const batchTotal = ref(0);
@@ -173,17 +176,78 @@ async function saveAndReconnect() {
   }
 }
 
+const activeGroupObj = computed(() => {
+  const groups = status.value?.groups || [];
+  if (!groups.length) {
+    return status.value?.group
+      ? {
+          name: status.value.group,
+          now: status.value.current || "",
+          proxies: status.value.proxies || [],
+        }
+      : null;
+  }
+  return (
+    groups.find((g) => g.name === selectedGroup.value) ||
+    groups.find((g) => g.name === status.value?.group) ||
+    groups[0]
+  );
+});
+
+const activeGroupName = computed(() => activeGroupObj.value?.name || status.value?.group || "");
+const activeGroupNow = computed(() => activeGroupObj.value?.now || status.value?.current || "");
+const activeGroupProxies = computed(() => activeGroupObj.value?.proxies || status.value?.proxies || []);
+
+function udpBadge(item: ClashNodeTestItem): { text: string; tone: "ok" | "warn" | "bad" | "muted"; title: string } {
+  const nat = (item.natType || "").trim();
+  if (!nat && !item.udpOk) return { text: "—", tone: "muted", title: "未检测 UDP" };
+  if (nat === "Blocked" || !item.udpOk) {
+    return { text: "不通", tone: "bad", title: "UDP 转发不可用或被拦截" };
+  }
+  if (nat === "Cone") {
+    return { text: "Cone", tone: "ok", title: `UDP 正常（Cone NAT，出口 ${item.udpIp || item.egressIp || "—"}）` };
+  }
+  if (nat === "Symmetric") {
+    return { text: "Sym", tone: "warn", title: `UDP 正常（Symmetric NAT，出口 ${item.udpIp || item.egressIp || "—"}）` };
+  }
+  return { text: "UDP", tone: "ok", title: `UDP 正常（出口 ${item.udpIp || item.egressIp || "—"}）` };
+}
+
+async function handleReloadProviders() {
+  if (reloadingProviders.value || batchRunning.value || !status.value?.connected) return;
+  reloadingProviders.value = true;
+  try {
+    const res = await reloadProbeClashProviders(selectedProbeId.value);
+    if (res.data?.status) {
+      status.value = res.data.status;
+      if (!selectedGroup.value || !(status.value.groups || []).some((g) => g.name === selectedGroup.value)) {
+        selectedGroup.value = status.value.group || "";
+      }
+    }
+    ElMessage.success("本机 Clash 订阅已刷新");
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.msg || e?.message || "刷新订阅失败");
+  } finally {
+    reloadingProviders.value = false;
+  }
+}
+
 async function handleSwitch(nodeName: string) {
   if (!nodeName || switchingNode.value) return;
   switchingNode.value = nodeName;
+  const targetGroup = activeGroupName.value;
   try {
     const res = await switchProbeClashNode({
       probeId: selectedProbeId.value,
-      group: status.value?.group,
+      group: targetGroup,
       node: nodeName,
     });
     if (res.data?.status) status.value = res.data.status;
-    ElMessage.success(`已切换至 ${res.data?.switched || nodeName}`);
+    if (status.value?.groups) {
+      const g = status.value.groups.find((x) => x.name === targetGroup);
+      if (g) g.now = res.data?.switched || nodeName;
+    }
+    ElMessage.success(`已切换 ${targetGroup} → ${res.data?.switched || nodeName}`);
     emit("refresh");
   } catch (e: any) {
     ElMessage.error(e?.response?.data?.msg || e?.message || "切换失败");
@@ -199,15 +263,16 @@ async function runBatch() {
   errorMsg.value = "";
   results.value = [];
   lastAnimatedCount = 0;
-  batchTotal.value = Math.min(status.value.proxies?.length || 0, 16);
-  currentTestingNode.value = status.value.proxies?.[0] || "";
+  batchTotal.value = Math.min(activeGroupProxies.value.length || 0, 16);
+  currentTestingNode.value = activeGroupProxies.value[0] || "";
   await nextTick();
   animateProgressFill(0.04);
 
   try {
     const startRes = await startProbeClashBatch({
       probeId: selectedProbeId.value,
-      group: status.value.group,
+      group: activeGroupName.value,
+      nodes: activeGroupProxies.value,
     });
     const jobId = startRes.data?.jobId;
     if (!jobId) throw new Error("未能启动流式实测任务");
@@ -375,6 +440,15 @@ onBeforeUnmount(() => {
             连接设置
           </UiButton>
           <UiButton
+            v-if="status?.connected && status.providers?.length"
+            variant="ghost"
+            :loading="reloadingProviders"
+            :disabled="batchRunning"
+            @click="handleReloadProviders"
+          >
+            更新订阅
+          </UiButton>
+          <UiButton
             variant="ghost"
             :icon="Refresh"
             :loading="loadingStatus"
@@ -387,7 +461,7 @@ onBeforeUnmount(() => {
             variant="primary"
             :icon="VideoPlay"
             :loading="batchRunning"
-            :disabled="!status?.connected || !(status.proxies?.length)"
+            :disabled="!status?.connected || !activeGroupProxies.length"
             @click="runBatch"
           >
             {{ batchRunning ? "轮切测速中…" : "一键全节点实测" }}
@@ -427,19 +501,35 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <!-- Quick Node Selector Rail -->
-      <section v-if="status?.connected && status.proxies?.length" class="node-rail">
-        <button
-          v-for="name in status.proxies"
-          :key="name"
-          type="button"
-          class="node-pill"
-          :class="{ 'is-active': status.current === name }"
-          :disabled="batchRunning || switchingNode === name"
-          @click="handleSwitch(name)"
-        >
-          {{ name }}
-        </button>
+      <!-- Group Tabs + Quick Node Selector Rail -->
+      <section v-if="status?.connected && activeGroupProxies.length" class="node-rail-wrap">
+        <div v-if="(status.groups?.length || 0) > 1" class="group-tabs">
+          <button
+            v-for="g in status.groups"
+            :key="g.name"
+            type="button"
+            class="group-tab"
+            :class="{ 'is-active': activeGroupName === g.name }"
+            :disabled="batchRunning"
+            @click="selectedGroup = g.name"
+          >
+            <span>{{ g.name }}</span>
+            <span class="group-now">{{ g.now }}</span>
+          </button>
+        </div>
+        <div class="node-rail">
+          <button
+            v-for="name in activeGroupProxies"
+            :key="name"
+            type="button"
+            class="node-pill"
+            :class="{ 'is-active': activeGroupNow === name }"
+            :disabled="batchRunning || switchingNode === name"
+            @click="handleSwitch(name)"
+          >
+            {{ name }}
+          </button>
+        </div>
       </section>
 
       <!-- 3-Second Proxy / DNS / TUN Self-Diagnostic Sheet -->
@@ -496,6 +586,7 @@ onBeforeUnmount(() => {
             <span class="col-center">出口</span>
             <span class="col-center">TTFB</span>
             <span class="col-center">下载</span>
+            <span class="col-center">UDP</span>
             <span class="col-center">GPT</span>
             <span class="col-center">Claude</span>
             <span class="col-center">Gemini</span>
@@ -517,6 +608,13 @@ onBeforeUnmount(() => {
             <strong class="mono m-speed col-center">
               {{ item.downloadMbps ? `${item.downloadMbps.toFixed(1)} Mbps` : "—" }}
             </strong>
+            <span
+              class="u-tag mono"
+              :class="`tone-${udpBadge(item).tone}`"
+              :title="udpBadge(item).title"
+            >
+              {{ udpBadge(item).text }}
+            </span>
             <span
               v-for="(val, k) in [item.chatgpt, item.claude, item.gemini, item.netflix, item.disney, item.youtube]"
               :key="k"
@@ -881,19 +979,59 @@ onBeforeUnmount(() => {
 }
 
 .matrix-table {
-  min-width: 720px;
+  min-width: 780px;
   width: 100%;
   display: grid;
 }
 
 .m-row {
   display: grid;
-  grid-template-columns: minmax(120px, 1.45fr) 44px 64px 80px repeat(6, minmax(48px, 1fr)) 54px;
+  grid-template-columns: minmax(120px, 1.4fr) 44px 64px 78px 56px repeat(6, minmax(46px, 1fr)) 54px;
   align-items: center;
   gap: 6px;
   padding: 11px 14px;
   border-top: 1px solid var(--c-line);
   font-size: 12px;
+}
+
+.node-rail-wrap {
+  display: grid;
+  gap: 8px;
+}
+
+.group-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.group-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--c-line);
+  background: var(--c-surface);
+  color: var(--c-muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease;
+}
+
+.group-tab.is-active {
+  border-color: var(--c-ink);
+  background: var(--c-ink);
+  color: var(--c-surface);
+}
+
+.group-now {
+  font-size: 11px;
+  opacity: 0.72;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .m-row.is-head {

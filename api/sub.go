@@ -170,6 +170,10 @@ func SubAdd(c *gin.Context) {
 		c.JSON(400, gin.H{"code": "40000", "msg": err.Error()})
 		return
 	}
+	if err := node.ValidateCustomRules(appConfig.CustomRules); err != nil {
+		c.JSON(400, gin.H{"code": "40000", "msg": err.Error()})
+		return
+	}
 	nodes := c.PostForm("nodes")
 	groups := c.PostForm("groups")
 	pipeline := c.PostForm("pipeline")
@@ -249,6 +253,10 @@ func SubUpdate(c *gin.Context) {
 		return
 	}
 	if err := node.ValidateAppRules(appConfig.AppRules); err != nil {
+		c.JSON(400, gin.H{"code": "40000", "msg": err.Error()})
+		return
+	}
+	if err := node.ValidateCustomRules(appConfig.CustomRules); err != nil {
 		c.JSON(400, gin.H{"code": "40000", "msg": err.Error()})
 		return
 	}

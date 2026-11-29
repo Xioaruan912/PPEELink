@@ -87,7 +87,7 @@ func TestParseClashToNodes(t *testing.T) {
 		"ss-node":       "ss://",
 		"vmess-node":    "vmess://",
 		"vless-reality": "vless://",
-		"hy2-node":      "hy2://",
+		"hy2-node":      "hysteria2://",
 		"tuic-node":     "tuic://",
 	}
 	for _, n := range nodes {

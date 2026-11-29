@@ -62,8 +62,15 @@ export interface AppRule {
   packages?: string[];
   target: string;
 }
+interface CustomRule {
+  type: "DOMAIN" | "DOMAIN-SUFFIX" | "DOMAIN-KEYWORD" | "IP-CIDR" | "IP-CIDR6";
+  value: string;
+  target: string;
+  note?: string;
+}
 interface Config {
   appRules?: AppRule[];
+  customRules?: CustomRule[];
   clash: string;
   surge: string;
   loon: string;
@@ -111,6 +118,7 @@ export function createSubscriptions() {
   const NodesList = ref<Node[]>([]);
   const value1 = ref<string[]>([]);
   const appRules = ref<AppRule[]>([]);
+  const customRules = ref<CustomRule[]>([]);
   const allGroups = ref<GroupRef[]>([]);
   const selectedGroups = ref<number[]>([]);
   const openedNodeGroups = ref<string[]>([]);
@@ -539,6 +547,7 @@ export function createSubscriptions() {
         cert: certOn.value,
         proxyProvider: providerOn.value,
         appRules: appRules.value,
+        customRules: customRules.value,
       });
       const groupStr = selectedGroups.value.join(",");
       if (SubTitle.value === "添加订阅") {
@@ -577,6 +586,7 @@ export function createSubscriptions() {
     certOn.value = false;
     providerOn.value = false;
     appRules.value = [];
+    customRules.value = [];
     Clash.value = templist.value.some((t) => t.file === "clash-smart.yaml")
       ? "./template/clash-smart.yaml"
       : "./template/clash.yaml";
@@ -603,6 +613,7 @@ export function createSubscriptions() {
         cert: !!c.cert,
         proxyProvider: !!c.proxyProvider,
         appRules: Array.isArray(c.appRules) ? c.appRules : [],
+        customRules: Array.isArray(c.customRules) ? c.customRules : [],
       };
     } catch {
       return { clash: "", surge: "", loon: "", udp: true, cert: false };
@@ -623,6 +634,7 @@ export function createSubscriptions() {
       processes: rule.processes ? [...rule.processes] : undefined,
       packages: rule.packages ? [...rule.packages] : undefined,
     }));
+    customRules.value = (config.customRules || []).map((r) => ({ ...r }));
     Clash.value = config.clash;
     Surge.value = config.surge;
     Loon.value = config.loon;
@@ -928,6 +940,7 @@ export function createSubscriptions() {
     addSubs: withFeedback(addSubs),
     handleAddSub,
     appRules,
+    customRules,
     parseConfig,
     handleEdit,
     removeNode,

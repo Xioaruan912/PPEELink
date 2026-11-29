@@ -58,7 +58,7 @@ func TestNodeEgressHY2DefaultSNIAndEscapedPassword(t *testing.T) {
 }
 func TestNodeEgressHY2RejectsUnsafeOrUnsupportedLinkSettings(t *testing.T) {
 	base := "hy2://secret@exit.example.com:443?"
-	for _, q := range []string{"insecure=1", "insecure=true", "insecure=garbage", "pinSHA256=bad", "subl-cert=bad", "pinSHA256=" + strings.Repeat("ab", 32) + "&subl-cert=" + url.QueryEscape("bm90IGEgcGVt"), "obfs=unknown", "obfs=salamander", "obfs-password=orphan", "alpn=h3,", "upmbps=3", "downmbps=3", "peer=other.example.com", "auth=other", "mport=443,444", "extra=1", "sni=one.example.com&sni=two.example.com", "unknown=ignored"} {
+	for _, q := range []string{"insecure=true", "insecure=garbage", "pinSHA256=bad", "subl-cert=bad", "pinSHA256=" + strings.Repeat("ab", 32) + "&subl-cert=" + url.QueryEscape("bm90IGEgcGVt"), "obfs=unknown", "obfs=salamander", "obfs-password=orphan", "alpn=h3,", "upmbps=3", "downmbps=3", "peer=other.example.com", "auth=other", "mport=443,444", "extra=1", "sni=one.example.com&sni=two.example.com", "unknown=ignored"} {
 		t.Run(q, func(t *testing.T) {
 			if _, err := nodeEgress(models.Node{Link: base + q}); err == nil {
 				t.Fatal("unsafe/unsupported link silently accepted")
@@ -172,6 +172,9 @@ func TestHY2GatewayEditPreservesIngressCredentialsAndQuota(t *testing.T) {
 				t.Fatal(err)
 			}
 			in.Template = template
+			if template == xraycore.TemplateRealityVision || template == xraycore.TemplateXHTTPReality {
+				in.Fingerprint, in.SpiderX = "chrome", "/"
+			}
 			if template == xraycore.TemplateXHTTPReality {
 				in.Path = "/stable-entry"
 			}

@@ -35,6 +35,7 @@ func Probes(r *gin.Engine) {
 		g.POST("/speedtest", api.ProbeSpeedtest)
 		g.POST("/diagnose-local", api.ProbeDiagnoseLocal)
 		g.POST("/clash/status", api.ProbeClashStatus)
+		g.POST("/clash/reload", api.ProbeClashReload)
 		g.POST("/clash/switch", api.ProbeClashSwitch)
 		g.POST("/clash/batch-test", api.ProbeClashBatchTest)
 		g.POST("/clash/batch/start", api.ProbeClashBatchStart)

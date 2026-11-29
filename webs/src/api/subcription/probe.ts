@@ -394,13 +394,22 @@ export function applyProbeSortToSubs(probeId?: number) {
   });
 }
 
+export interface ClashGroupSummary {
+  name: string;
+  now: string;
+  proxies?: string[];
+}
+
 export interface ClashStatus {
   connected: boolean;
   controller?: string;
   version?: string;
+  mode?: string;
   group?: string;
   current?: string;
   proxies?: string[];
+  groups?: ClashGroupSummary[];
+  providers?: string[];
   error?: string;
 }
 
@@ -410,6 +419,9 @@ export interface ClashNodeTestItem {
   country?: string;
   ttfbMs: number;
   downloadMbps: number;
+  udpOk?: boolean;
+  udpIp?: string;
+  natType?: string;
   chatgpt: string;
   claude: string;
   gemini: string;
@@ -437,6 +449,15 @@ export function getProbeClashStatus(probeId?: number) {
     method: "post",
     data: probeId ? { probeId } : {},
     timeout: 14000,
+  });
+}
+
+export function reloadProbeClashProviders(probeId?: number) {
+  return request<ClashReport>({
+    url: "/api/v1/probes/clash/reload",
+    method: "post",
+    data: probeId ? { probeId } : {},
+    timeout: 22000,
   });
 }
 

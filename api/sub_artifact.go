@@ -162,14 +162,24 @@ func buildSubscriptionOutputWithOptions(sub models.Subcription, client, provider
 	if recorder.Code >= 400 {
 		return nil, fmt.Errorf("订阅生成失败 HTTP %d", recorder.Code)
 	}
+	var appConfig node.SqlConfig
+	_ = json.Unmarshal([]byte(sub.Config), &appConfig)
+	out := append([]byte(nil), body...)
 	if applyAppRules && (client == "clash" || client == "singbox") {
-		var appConfig node.SqlConfig
-		if err := json.Unmarshal([]byte(sub.Config), &appConfig); err != nil {
+		var err error
+		out, err = node.ApplyApplicationRules(client, out, appConfig)
+		if err != nil {
 			return nil, err
 		}
-		return node.ApplyApplicationRules(client, body, appConfig)
 	}
-	return append([]byte(nil), body...), nil
+	if len(appConfig.CustomRules) > 0 && (client == "clash" || client == "loon" || client == "surge" || client == "singbox") {
+		var err error
+		out, err = node.ApplyCustomRules(client, out, appConfig)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 var clientFileExt = map[string]string{

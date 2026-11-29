@@ -5,6 +5,7 @@ import { useSubscriptions } from "./useSubscriptions";
 import TemplateFields from "./TemplateFields.vue";
 import SourceFields from "./SourceFields.vue";
 import AppRuleFields from "./AppRuleFields.vue";
+import CustomRuleFields from "./CustomRuleFields.vue";
 import PipelineFields from "./PipelineFields.vue";
 
 const {
@@ -19,6 +20,7 @@ const {
   selectedGroups,
   value1,
   appRules,
+  customRules,
 } = useSubscriptions();
 
 const sourceBadge = computed(() => {
@@ -31,6 +33,11 @@ const sections = computed(() => [
   { label: "节点来源", value: "sources", badge: sourceBadge.value },
   { label: "模板参数", value: "templates", badge: "" },
   { label: "处理流水线", value: "pipeline", badge: "" },
+  {
+    label: "置顶分流",
+    value: "customRules",
+    badge: customRules.value.length ? String(customRules.value.length) : "",
+  },
   {
     label: "应用代理",
     value: "apps",
@@ -89,6 +96,7 @@ const sections = computed(() => [
         <SourceFields v-if="editorSection === 'sources'" />
         <TemplateFields v-if="editorSection === 'templates'" />
         <PipelineFields v-if="editorSection === 'pipeline'" />
+        <CustomRuleFields v-if="editorSection === 'customRules'" />
         <AppRuleFields v-if="editorSection === 'apps'" />
       </el-form>
     </div>

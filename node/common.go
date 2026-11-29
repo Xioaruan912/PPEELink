@@ -15,8 +15,9 @@ import (
 var remoteFetchClient = utils.SafeHTTPClient(20 * time.Second)
 
 type SqlConfig struct {
-	AppRules []AppRule `json:"appRules,omitempty"`
-	Clash    string    `json:"clash"`
+	AppRules    []AppRule    `json:"appRules,omitempty"`
+	CustomRules []CustomRule `json:"customRules,omitempty"`
+	Clash       string       `json:"clash"`
 	Surge    string    `json:"surge"`
 	Loon     string    `json:"loon"`
 	Udp      bool      `json:"udp"`

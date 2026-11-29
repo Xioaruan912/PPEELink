@@ -163,19 +163,20 @@ func TestPausedNodeIsNotDeliveredUntilResumeDate(t *testing.T) {
 	}
 }
 
-func TestHealthDownExcludedButNeverEmptiesSubscription(t *testing.T) {
+func TestDeliveryDisabledExcludedAndRestored(t *testing.T) {
 	sub, _, nodes := deliveryFixture(t)
+	// Health events alone no longer auto-block delivery; explicit delivery_disabled does.
 	models.DB.Create(&models.NodeHealthEvent{NodeID: nodes[0].ID, Type: "down", CreatedAt: time.Now()})
-	if names, _ := deliveredNames(t, sub); len(names) != 1 || names[0] != "B" {
-		t.Fatalf("node down for consecutive checks must be held back: %v", names)
-	}
-	models.DB.Create(&models.NodeHealthEvent{NodeID: nodes[1].ID, Type: "down", CreatedAt: time.Now()})
 	if names, _ := deliveredNames(t, sub); len(names) != 2 {
-		t.Fatalf("if every node looks down the panel's own network is suspect; keep them: %v", names)
+		t.Fatalf("health down alone must not hold back delivery: %v", names)
 	}
-	models.DB.Create(&models.NodeHealthEvent{NodeID: nodes[0].ID, Type: "recovery", CreatedAt: time.Now()})
-	if names, _ := deliveredNames(t, sub); len(names) != 1 || names[0] != "A" {
-		t.Fatalf("recovered node must come back: %v", names)
+	models.DB.Model(&nodes[0]).Update("delivery_disabled", true)
+	if names, excluded := deliveredNames(t, sub); len(names) != 1 || names[0] != "B" || len(excluded) != 1 || excluded[0].Kind != blockDisabled {
+		t.Fatalf("delivery_disabled node must be held back: %v %+v", names, excluded)
+	}
+	models.DB.Model(&nodes[0]).Update("delivery_disabled", false)
+	if names, _ := deliveredNames(t, sub); len(names) != 2 {
+		t.Fatalf("re-enabled node must come back: %v", names)
 	}
 }
 

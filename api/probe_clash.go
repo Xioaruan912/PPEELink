@@ -13,14 +13,23 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+type clashGroupSummaryDTO struct {
+	Name    string   `json:"name"`
+	Now     string   `json:"now"`
+	Proxies []string `json:"proxies,omitempty"`
+}
+
 type clashStatusDTO struct {
-	Connected  bool     `json:"connected"`
-	Controller string   `json:"controller,omitempty"`
-	Version    string   `json:"version,omitempty"`
-	Group      string   `json:"group,omitempty"`
-	Current    string   `json:"current,omitempty"`
-	Proxies    []string `json:"proxies,omitempty"`
-	Error      string   `json:"error,omitempty"`
+	Connected  bool                   `json:"connected"`
+	Controller string                 `json:"controller,omitempty"`
+	Version    string                 `json:"version,omitempty"`
+	Mode       string                 `json:"mode,omitempty"`
+	Group      string                 `json:"group,omitempty"`
+	Current    string                 `json:"current,omitempty"`
+	Proxies    []string               `json:"proxies,omitempty"`
+	Groups     []clashGroupSummaryDTO `json:"groups,omitempty"`
+	Providers  []string               `json:"providers,omitempty"`
+	Error      string                 `json:"error,omitempty"`
 }
 
 type clashNodeTestResultDTO struct {
@@ -29,6 +38,9 @@ type clashNodeTestResultDTO struct {
 	Country      string  `json:"country,omitempty"`
 	TTFBMs       int     `json:"ttfbMs"`
 	DownloadMbps float64 `json:"downloadMbps"`
+	UDPOK        bool    `json:"udpOk,omitempty"`
+	UDPIP        string  `json:"udpIp,omitempty"`
+	NATType      string  `json:"natType,omitempty"`
 	ChatGPT      string  `json:"chatgpt"`
 	Claude       string  `json:"claude"`
 	Gemini       string  `json:"gemini"`
@@ -249,6 +261,23 @@ func ProbeClashStatus(c *gin.Context) {
 		return
 	}
 	c.JSON(200, gin.H{"code": "00000", "data": res, "msg": "ok"})
+}
+
+// ProbeClashReload 远程指令本机用户 Agent 刷新 Clash/Mihomo 的全部 HTTP 订阅 Provider。
+func ProbeClashReload(c *gin.Context) {
+	var req struct {
+		ProbeID uint `json:"probeId"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	res, ok := dispatchClashJob(c, req.ProbeID, queuedProbeJob{Action: "clash-reload"}, 18*time.Second)
+	if !ok {
+		return
+	}
+	if res.Error != "" {
+		c.JSON(400, gin.H{"code": "40000", "msg": res.Error, "data": res})
+		return
+	}
+	c.JSON(200, gin.H{"code": "00000", "data": res, "msg": "订阅已刷新"})
 }
 
 // ProbeClashSwitch 远程指令本机用户 Agent 切换 Clash/Mihomo 策略组当前节点。
