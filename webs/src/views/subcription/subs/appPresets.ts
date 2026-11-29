@@ -38,7 +38,7 @@ export const APP_PRESETS: AppPreset[] = [
     processes: ["ChatGPT.exe", "ChatGPT", "codex.exe", "codex"],
     packages: ["com.openai.chatgpt"],
     defaultTarget: "PROXY",
-    preferredGroups: ["ChatGPT", "OpenAI"],
+    preferredGroups: ["AI", "ChatGPT", "OpenAI"],
   },
   {
     id: "claude",
@@ -47,7 +47,7 @@ export const APP_PRESETS: AppPreset[] = [
     processes: ["Claude.exe", "Claude", "claude.exe", "claude"],
     packages: ["com.anthropic.claude"],
     defaultTarget: "PROXY",
-    preferredGroups: ["Claude", "Anthropic", "ChatGPT"],
+    preferredGroups: ["AI", "Claude", "Anthropic"],
   },
   {
     id: "antigravity",
@@ -55,7 +55,7 @@ export const APP_PRESETS: AppPreset[] = [
     category: "ai",
     processes: ["Antigravity.exe", "Antigravity"],
     defaultTarget: "PROXY",
-    preferredGroups: ["Gemini", "Google"],
+    preferredGroups: ["AI", "Gemini", "Google"],
   },
   {
     id: "cursor",
@@ -63,7 +63,7 @@ export const APP_PRESETS: AppPreset[] = [
     category: "ai",
     processes: ["Cursor.exe", "Cursor"],
     defaultTarget: "PROXY",
-    preferredGroups: ["ChatGPT", "Claude"],
+    preferredGroups: ["AI", "ChatGPT", "Claude"],
   },
   {
     id: "vscode",

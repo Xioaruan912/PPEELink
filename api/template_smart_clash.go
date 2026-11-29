@@ -34,34 +34,14 @@ type smartGroupSpec struct {
 
 var smartClashGroupSpecs = []smartGroupSpec{
 	{
-		Name:           "ChatGPT",
-		ServiceKey:     "chatgpt",
+		Name:           "AI",
+		ServiceKey:     "ai",
 		FallbackFilter: "(?i)US|USA|United States|美国|JP|Japan|日本|SG|Singapore|新加坡|UK|GB|英国",
 	},
 	{
-		Name:           "Claude",
-		ServiceKey:     "claude",
-		FallbackFilter: "(?i)US|USA|United States|美国|JP|Japan|日本|SG|Singapore|新加坡|UK|GB|英国",
-	},
-	{
-		Name:           "Gemini",
-		ServiceKey:     "gemini",
-		FallbackFilter: "(?i)US|USA|United States|美国|JP|Japan|日本|SG|Singapore|新加坡|TW|台湾",
-	},
-	{
-		Name:           "Netflix",
-		ServiceKey:     "netflix",
-		FallbackFilter: "(?i)US|USA|JP|HK|SG|TW|UK",
-	},
-	{
-		Name:           "Disney+",
-		ServiceKey:     "disney",
-		FallbackFilter: "(?i)US|USA|JP|HK|SG|TW|UK",
-	},
-	{
-		Name:           "TikTok",
-		ServiceKey:     "tiktok",
-		FallbackFilter: "(?i)US|USA|JP|SG|TW|UK",
+		Name:           "自建服务",
+		ServiceKey:     "",
+		FallbackFilter: "(?i)HK|HKG|香港|🇭🇰",
 	},
 }
 
@@ -97,16 +77,16 @@ func smartClashRules() []string {
 		"RULE-SET,Direct,DIRECT",
 		"RULE-SET,ESET_China,DIRECT",
 		"RULE-SET,115,DIRECT",
-		"RULE-SET,OpenAI,ChatGPT",
-		"RULE-SET,Claude,Claude",
-		"RULE-SET,Anthropic,Claude",
-		"RULE-SET,Gemini,Gemini",
-		"RULE-SET,Google,Gemini",
-		"RULE-SET,Netflix,Netflix",
-		"RULE-SET,Disney,Disney+",
-		"RULE-SET,TikTok,TikTok",
-		"RULE-SET,Reddit,ChatGPT",
-		"RULE-SET,Whatsapp,ChatGPT",
+		"RULE-SET,OpenAI,AI",
+		"RULE-SET,Claude,AI",
+		"RULE-SET,Anthropic,AI",
+		"RULE-SET,Gemini,AI",
+		"RULE-SET,Google,AI",
+		"RULE-SET,Reddit,AI",
+		"RULE-SET,Whatsapp,AI",
+		"RULE-SET,Netflix,日常使用",
+		"RULE-SET,Disney,日常使用",
+		"RULE-SET,TikTok,日常使用",
 		"RULE-SET,Xbox,日常使用",
 		"RULE-SET,Discord,日常使用",
 		"RULE-SET,Twitter,日常使用",
@@ -145,15 +125,17 @@ func smartClashBuilderRequest() (BuilderRequest, []SmartClashGroupSummary, int, 
 			Included:   []string{},
 			Excluded:   []string{},
 		}
-		for _, ent := range entities {
-			ok, known := serverUnlocksService(ent.Report, spec.ServiceKey)
-			if !known {
-				continue
-			}
-			if ok {
-				sum.Included = append(sum.Included, ent.Name)
-			} else {
-				sum.Excluded = append(sum.Excluded, ent.Name)
+		if spec.ServiceKey != "" {
+			for _, ent := range entities {
+				ok, known := serverUnlocksService(ent.Report, spec.ServiceKey)
+				if !known {
+					continue
+				}
+				if ok {
+					sum.Included = append(sum.Included, ent.Name)
+				} else {
+					sum.Excluded = append(sum.Excluded, ent.Name)
+				}
 			}
 		}
 

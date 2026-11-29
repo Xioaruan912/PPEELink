@@ -49,21 +49,21 @@ func TestSmartClashTemplateDefaultAndLiveLinkage(t *testing.T) {
 	if checked != 0 || total != 0 {
 		t.Fatalf("expected 0/0 servers, got %d/%d", checked, total)
 	}
-	if len(summaries) != 6 {
-		t.Fatalf("expected 6 smart service groups, got %d", len(summaries))
+	if len(summaries) != 2 {
+		t.Fatalf("expected 2 smart service groups (AI + 自建服务), got %d", len(summaries))
 	}
 	_, errs := validateTemplateText(SmartClashDefaultFilename, yamlText)
 	if len(errs) > 0 {
 		t.Fatalf("template validation errors: %v", errs)
 	}
-	for _, mustContain := range []string{"name: 日常使用", "name: ChatGPT", "name: Claude", "name: Gemini", "name: Netflix", "name: Disney+", "name: TikTok", "RULE-SET,Advertising,REJECT", "RULE-SET,OpenAI,ChatGPT", "RULE-SET,Netflix,Netflix", "MATCH,日常使用"} {
+	for _, mustContain := range []string{"name: 日常使用", "name: AI", "name: 自建服务", "RULE-SET,Advertising,REJECT", "RULE-SET,OpenAI,AI", "RULE-SET,Gemini,AI", "RULE-SET,Netflix,日常使用", "MATCH,日常使用"} {
 		if !strings.Contains(yamlText, mustContain) {
 			t.Fatalf("expected generated YAML to contain %q", mustContain)
 		}
 	}
 
 	// Verify Advertising and OpenAI come BEFORE Proxy rule.
-	if strings.Index(yamlText, "RULE-SET,OpenAI,ChatGPT") > strings.Index(yamlText, "RULE-SET,Proxy,日常使用") {
+	if strings.Index(yamlText, "RULE-SET,OpenAI,AI") > strings.Index(yamlText, "RULE-SET,Proxy,日常使用") {
 		t.Fatalf("expected OpenAI rule before Proxy rule")
 	}
 
@@ -107,17 +107,11 @@ func TestSmartClashTemplateDefaultAndLiveLinkage(t *testing.T) {
 	for _, s := range liveSummaries {
 		byName[s.Name] = s
 	}
-	if !byName["ChatGPT"].LiveMatched || !strings.Contains(byName["ChatGPT"].Filter, "DMIT_USA") || strings.Contains(byName["ChatGPT"].Filter, "AsiaCLoud_HK") {
-		t.Fatalf("unexpected ChatGPT summary: %+v", byName["ChatGPT"])
+	if !byName["AI"].LiveMatched || !strings.Contains(byName["AI"].Filter, "DMIT_USA") || strings.Contains(byName["AI"].Filter, "AsiaCLoud_HK") {
+		t.Fatalf("unexpected AI summary: %+v", byName["AI"])
 	}
-	if !byName["Netflix"].LiveMatched || !strings.Contains(byName["Netflix"].Filter, "DMIT_USA") || !strings.Contains(byName["Netflix"].Filter, "AsiaCLoud_HK") {
-		t.Fatalf("unexpected Netflix summary: %+v", byName["Netflix"])
-	}
-	if byName["TikTok"].LiveMatched || !byName["TikTok"].Fallback || byName["TikTok"].Filter != "" {
-		t.Fatalf("expected TikTok to cleanly fallback when 0 servers unlock it, got %+v", byName["TikTok"])
-	}
-	if !strings.Contains(liveYAML, "- 日常使用") {
-		t.Fatalf("expected TikTok fallback group to reference 日常使用 in YAML")
+	if !strings.Contains(byName["自建服务"].Filter, "HK") {
+		t.Fatalf("expected 自建服务 to filter HK nodes, got %+v", byName["自建服务"])
 	}
 
 	// 3. Test HTTP endpoint GenerateSmartClashTemplate with applyAllSubs=true preserving proxyProvider.

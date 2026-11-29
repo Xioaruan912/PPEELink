@@ -48,32 +48,12 @@ proxy-groups:
       type: select
     - filter: (?i)US|USA|United States|美国|JP|Japan|日本|SG|Singapore|新加坡|UK|GB|英国
       include-all-providers: true
-      name: ChatGPT
+      name: AI
       proxies: []
       type: select
-    - filter: (?i)US|USA|United States|美国|JP|Japan|日本|SG|Singapore|新加坡|UK|GB|英国
+    - filter: "(?i)HK|HKG|香港|\U0001F1ED\U0001F1F0"
       include-all-providers: true
-      name: Claude
-      proxies: []
-      type: select
-    - filter: (?i)US|USA|United States|美国|JP|Japan|日本|SG|Singapore|新加坡|TW|台湾
-      include-all-providers: true
-      name: Gemini
-      proxies: []
-      type: select
-    - filter: (?i)US|USA|JP|HK|SG|TW|UK
-      include-all-providers: true
-      name: Netflix
-      proxies: []
-      type: select
-    - filter: (?i)US|USA|JP|HK|SG|TW|UK
-      include-all-providers: true
-      name: Disney+
-      proxies: []
-      type: select
-    - filter: (?i)US|USA|JP|SG|TW|UK
-      include-all-providers: true
-      name: TikTok
+      name: 自建服务
       proxies: []
       type: select
 redir-port: 7893
@@ -244,16 +224,16 @@ rules:
     - RULE-SET,Direct,DIRECT
     - RULE-SET,ESET_China,DIRECT
     - RULE-SET,115,DIRECT
-    - RULE-SET,OpenAI,ChatGPT
-    - RULE-SET,Claude,Claude
-    - RULE-SET,Anthropic,Claude
-    - RULE-SET,Gemini,Gemini
-    - RULE-SET,Google,Gemini
-    - RULE-SET,Netflix,Netflix
-    - RULE-SET,Disney,Disney+
-    - RULE-SET,TikTok,TikTok
-    - RULE-SET,Reddit,ChatGPT
-    - RULE-SET,Whatsapp,ChatGPT
+    - RULE-SET,OpenAI,AI
+    - RULE-SET,Claude,AI
+    - RULE-SET,Anthropic,AI
+    - RULE-SET,Gemini,AI
+    - RULE-SET,Google,AI
+    - RULE-SET,Reddit,AI
+    - RULE-SET,Whatsapp,AI
+    - RULE-SET,Netflix,日常使用
+    - RULE-SET,Disney,日常使用
+    - RULE-SET,TikTok,日常使用
     - RULE-SET,Xbox,日常使用
     - RULE-SET,Discord,日常使用
     - RULE-SET,Twitter,日常使用

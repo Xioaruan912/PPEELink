@@ -35,12 +35,12 @@ func TestBuildSmartLoonAndSurgeTemplatesLiveLinkage(t *testing.T) {
 	if checked != 1 || total != 1 {
 		t.Fatalf("expected 1/1 server, got %d/%d", checked, total)
 	}
-	if !strings.Contains(loonText, "ChatGPT解锁 = NameRegex, FilterKey =") || !strings.Contains(loonText, "DMIT_USA") {
+	if !strings.Contains(loonText, "AI解锁 = NameRegex, FilterKey =") || !strings.Contains(loonText, "DMIT_USA") {
 		t.Fatalf("expected DMIT_USA in Loon smart filter, got:\n%s", loonText)
 	}
 
 	surgeText, _, _, _ := BuildSmartSurgeTemplate()
-	if !strings.Contains(surgeText, "ChatGPT = select, 日常使用, filter(") || !strings.Contains(surgeText, "DMIT_USA") {
+	if !strings.Contains(surgeText, "AI = select, 日常使用, filter(") || !strings.Contains(surgeText, "DMIT_USA") {
 		t.Fatalf("expected DMIT_USA in Surge smart filter, got:\n%s", surgeText)
 	}
 
@@ -60,8 +60,11 @@ func TestBuildSmartLoonAndSurgeTemplatesLiveLinkage(t *testing.T) {
 	if strings.Contains(rendered, "filter(") {
 		t.Fatalf("expected filter(...) markers removed in rendered Surge config")
 	}
-	if !strings.Contains(rendered, "ChatGPT = select, 日常使用, 🇺🇸 DMIT_USA") {
-		t.Fatalf("expected ChatGPT group to include matched DMIT_USA node, got:\n%s", rendered)
+	if !strings.Contains(rendered, "AI = select, 日常使用, 🇺🇸 DMIT_USA") {
+		t.Fatalf("expected AI group to include matched DMIT_USA node, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "自建服务 = select, 日常使用, 🇭🇰 HK_Node") {
+		t.Fatalf("expected 自建服务 group to include matched HK_Node, got:\n%s", rendered)
 	}
 	if strings.Count(rendered, "[Proxy Group]") != 1 {
 		t.Fatalf("expected exactly 1 [Proxy Group] header, got %d", strings.Count(rendered, "[Proxy Group]"))

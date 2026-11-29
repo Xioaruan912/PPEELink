@@ -74,16 +74,23 @@ func serverUnlocksService(rep *serverOpsUnlockReport, serviceKey string) (unlock
 		byKey[strings.ToLower(it.Key)] = strings.ToLower(it.Status)
 	}
 	if serviceKey == "ai" {
-		anyKnown := false
-		for _, k := range []string{"chatgpt", "claude", "gemini"} {
+		// 优先要求 ChatGPT 或 Claude 可用，避免香港等仅 Gemini 漂移可用但主 AI 全封的节点混入 AI 组。
+		primaryKnown := false
+		for _, k := range []string{"chatgpt", "claude"} {
 			if st, ok := byKey[k]; ok && st != "" && st != "unknown" {
-				anyKnown = true
+				primaryKnown = true
 				if st == "available" {
 					return true, true
 				}
 			}
 		}
-		return false, anyKnown
+		if primaryKnown {
+			return false, true
+		}
+		if st, ok := byKey["gemini"]; ok && st != "" && st != "unknown" {
+			return st == "available", true
+		}
+		return false, false
 	}
 	st, ok := byKey[serviceKey]
 	if !ok || st == "" || st == "unknown" {
