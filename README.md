@@ -50,13 +50,13 @@
 
 | 模块 | 说明 |
 | :--- | :--- |
-| **自建实例与入站管理** | 通过独立 Server Agent (`v1.26`) 管理 Xray-core，支持 VLESS（Reality Vision / XHTTP / gRPC / WS+TLS）、VMess（WS+TLS / TCP）、Trojan（Reality / TLS）、Shadowsocks 2022 与 Hysteria2。支持免域名自动证书、Reality SNI 分地区 VPS 侧实测评分、**单机 Cloudflare WARP 按域名分流出口**、**防滥用秒级配置唤醒**、一键批量升级全部节点与内核 BBR 调优。 |
-| **双源解锁矩阵与三端智能分流** | 融合「Server Agent 原生检测」与「本机 Clash 链路实测」两套解锁数据（含每 12 小时自动巡检与退化节点自动摘除），内置三端智能分流默认模板 **`clash-smart.yaml` / `loon-smart.conf` / `surge-smart.conf`**（并优化默认 `loon.conf`），自动联动同步 `ChatGPT` / `Claude` / `Gemini` / `Netflix` / `Disney+` / `TikTok` 策略组；导入 iOS 客户端（Loon / Shadowrocket / Surge / iOS Clash）时自动识别并跳过桌面进程应用规则。 |
-| **用户 Agent 流式实测与网络体检** | 运行在用户本机（`v1.14`，纯静默后台、无原生托盘）。区分「物理网卡直连」与「当前代理出口」双通道；全节点 Clash 实测支持**流式逐行实时出结果与 Apple 级动效进度**，并新增 3 秒「代理接管 / DNS Fake-IP / 国内直连 / 海外出口 / UDP QUIC」一键网络体检。 |
-| **WebDAV 云端自动备份与整机恢复** | 系统设置「备份与恢复」支持 SQLite `VACUUM INTO` + 模板整机 `.tar.gz` 本机导出/原地校验恢复（恢复前自动留存安全副本），并内置纯 Go WebDAV 客户端，适配**坚果云 / Alist / Nextcloud / 群晖**定时自动备份、保留份数自动清理与一键从云端快照恢复。 |
-| **Clash / Mihomo 联动控制** | 支持连接本机 Clash 外部控制接口（含 API 密钥校验与内嵌连接配置），实时切换策略组节点；全节点实测时自动以全局模式隔离（兼容 `proxy-provider` 下 `GLOBAL -> 策略组` 级联切换）并直连本机 `mixed-port` 完成三重 CDN 下载带宽与 6 项解锁实测，测完自动恢复原模式与原节点，并落库融合至双源解锁矩阵。 |
-| **Agent 车队集中管理** | Server Agent 与 User Agent 均提供低密度多卡片管理抽屉：一键全量静默升级、**面板域名 URL 预检迁移**（新地址连通校验通过后再切换，防止填错失联）、**安全与隐私权限控制**（主机侧硬拦截 WebShell / 文件上传 / Docker / 自动防火墙 / 远程自更新，用户侧控制公网 IP 上报、Clash 联动与探测并发数）。 |
-| **安全防护与全局拓扑** | 首页写实世界地图展示用户端到端实时飞行连线与异常焦点；VPS 侧支持入站扫描审计与 `iptables` 一键封禁；面板内置 JWT 登出吊销、登录防爆破、公开订阅限流与 SQLite WAL 调优。 |
+| **一体化工作台与 4 域导航** | 侧边栏精简为 **订阅与分流 · 服务器 · 本机与诊断 · 系统** 4 大域。**主机工作台**合一承载 `WebShell / 文件管理 / Docker 容器 / 内核与安全（日志·BBR·防火墙·内核升级）`；**本机 Clash 与 Agent** 首屏直出 Clash 控制台；**模板与规则**（3 Tab）与 **网络诊断**（4 Tab）告别碎片化跳转。 |
+| **自建实例与入站管理** | 通过独立 Server Agent（`v1.26`）管理 Xray-core，支持 VLESS（Reality Vision / XHTTP / gRPC / WS+TLS）、VMess（WS+TLS / TCP）、Trojan（Reality / TLS）、Shadowsocks 2022 与 Hysteria2。支持免域名自动证书、Reality SNI 分地区 VPS 侧实测评分、**单机 Cloudflare WARP 按域名分流出口**、**防滥用秒级配置唤醒**、一键批量升级全部节点与内核 BBR / 16MB UDP 缓冲区调优。 |
+| **极简 3 组智能分流与置顶规则** | 融合「Server Agent 原生检测」与「本机 Clash 链路实测」双源解锁矩阵（每 12 小时自动巡检），内置三端智能分流模板 **`clash-smart.yaml` / `loon-smart.conf` / `surge-smart.conf`**，精简为 **`日常使用` · `AI` · `自建服务`（自动锁定香港）** 3 个核心策略组；支持**订阅级自定义置顶分流规则**（`DOMAIN` / `IP-CIDR` 等全端同步），新建订阅默认开启 UDP，导入 iOS 客户端时自动跳过桌面进程规则。 |
+| **7 大规则源仓库** | 内置 `ShuntRules`、`ios_rule_script`、`Sukka Ruleset`、`MetaCubeX`、`Loyalsoldier`、`ACL4SSR`、`AdRules` 7 个主流规则源并支持自定义 GitHub 规则源管理，一键同步与检索数千条分类规则集。 |
+| **用户 Agent `v1.15`：UDP/NAT 与 Clash 联动** | 运行在用户本机（纯静默后台、无原生托盘）。区分「物理网卡直连」与「代理出口」双通道；支持**本机 Clash 多策略组切换、一键更新订阅 Provider**、流式逐行全节点真测速 + **双 STUN 端点 UDP 转发与 NAT 类型（Cone / Symmetric）检测** + 6 项解锁矩阵，以及 3 秒代理/DNS/TUN 一键网络体检。 |
+| **WebDAV 云端自动备份与整机恢复** | 系统设置「备份与恢复」支持 SQLite `VACUUM INTO` + 模板整机 `.tar.gz` 本机导出与校验恢复（恢复前自动留存安全副本），内置纯 Go WebDAV 客户端，适配**坚果云 / Alist / Nextcloud / 群晖**定时自动备份、保留份数清理与一键云端还原。 |
+| **Agent 车队集中管理与安全防护** | Server Agent 与 User Agent 均提供低密度多卡片管理抽屉：一键全量静默升级（严格版本号比较）、**面板域名 URL 预检迁移**、**主机与用户侧安全隐私权限策略**；VPS 侧支持入站扫描审计与 `iptables` 一键封禁，面板内置 JWT 登出吊销、登录防爆破与 SQLite WAL 调优。 |
 
 <br />
 
@@ -71,8 +71,8 @@
 | 分支 | 定位 | 产物目录 |
 | :--- | :--- | :--- |
 | **`main`** | 主面板（Go 1.25 + Gin + GORM + SQLite WAL + Vue 3 嵌入式单文件） | 面板可执行文件 `ppeelink` |
-| **`agent`** | 远端服务器 Agent（当前 `v1.25`，独立 Go 模块，支持 `linux/amd64`、`arm64`、`armv7`） | 放入面板运行目录 `downloads/agent/` |
-| **`userAgent`** | 本机用户侧探针（当前 `v1.13`，独立 Go 模块，支持 Windows / macOS / Linux，含系统托盘） | 放入面板运行目录 `downloads/user-agent/` |
+| **`agent`** | 远端服务器 Agent（当前 `v1.26`，独立 Go 模块，支持 `linux/amd64`、`arm64`、`armv7`） | 放入面板运行目录 `downloads/agent/` |
+| **`userAgent`** | 本机用户侧探针（当前 `v1.15`，独立 Go 模块，支持 Windows / macOS / Linux，纯静默后台） | 放入面板运行目录 `downloads/user-agent/` |
 
 <br />
 
