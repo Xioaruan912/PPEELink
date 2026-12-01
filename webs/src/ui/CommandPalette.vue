@@ -1,8 +1,8 @@
 <template>
   <UiDialog
     :model-value="modelValue"
-    title="快速跳转"
-    width="640px"
+    title="快速跳转与操作"
+    width="660px"
     :show-close="false"
     class="command-palette"
     @update:model-value="emit('update:modelValue', $event)"
@@ -14,14 +14,14 @@
         ref="input"
         v-model="query"
         role="combobox"
-        aria-label="搜索页面或操作"
+        aria-label="搜索功能、页面或主机"
         aria-autocomplete="list"
         :aria-expanded="modelValue"
         :aria-controls="listId"
         :aria-activedescendant="
           filtered[selected] ? `${listId}-${selected}` : undefined
         "
-        placeholder="搜索页面或操作"
+        placeholder="搜索功能、页面或主机… (如 BBR / RustDesk / Clash / 终端)"
         @keydown.down.prevent="move(1)"
         @keydown.up.prevent="move(-1)"
         @keydown.enter.prevent="execute(filtered[selected])"
@@ -33,40 +33,61 @@
       role="listbox"
       aria-label="搜索结果"
     >
-      <li
-        v-for="(item, index) in filtered"
-        :id="`${listId}-${index}`"
-        :key="item.id"
-        role="option"
-        :aria-selected="selected === index"
-      >
-        <button
-          type="button"
-          :tabindex="-1"
-          :class="{ selected: selected === index }"
-          @pointermove="selected = index"
-          @click="execute(item)"
+      <template v-for="(item, index) in filtered" :key="item.id">
+        <li
+          v-if="showGroupHeader(index)"
+          class="command-group-heading"
+          role="presentation"
         >
-          <component
-            :is="item.icon"
-            v-if="item.icon"
-            class="command-icon"
-          /><span
-            >{{ item.label
-            }}<small v-if="item.group">{{ item.group }}</small></span
-          ><span aria-hidden="true">↵</span>
-        </button>
-      </li>
+          {{ item.group }}
+        </li>
+        <li
+          :id="`${listId}-${index}`"
+          role="option"
+          :aria-selected="selected === index"
+        >
+          <button
+            type="button"
+            :tabindex="-1"
+            :class="{ selected: selected === index }"
+            @pointermove="selected = index"
+            @click="execute(item)"
+          >
+            <component
+              :is="item.icon"
+              v-if="item.icon"
+              class="command-icon"
+            />
+            <span class="command-main">
+              <span class="command-title">{{ item.label }}</span>
+              <small v-if="item.hint || (query.trim() && item.group)">
+                {{ item.hint || item.group }}
+              </small>
+            </span>
+            <span v-if="item.badge" class="command-badge">{{
+              item.badge
+            }}</span>
+            <span class="command-enter" aria-hidden="true">↵</span>
+          </button>
+        </li>
+      </template>
     </ul>
     <EmptyState
       v-if="!filtered.length"
       size="section"
-      title="没有结果"
-      description="试试其他页面名称。"
+      title="没有匹配的功能"
+      description="试试输入 BBR、Clash、RustDesk、终端、备份或主机名。"
     />
-    <template #footer
-      ><p class="command-help">↑ ↓ 选择 <span>Enter 打开</span></p></template
-    >
+    <template #footer>
+      <div class="command-footer">
+        <p class="command-help">
+          <span>↑ ↓ 选择</span>
+          <span>Enter 打开</span>
+          <span>支持空格多词搜索</span>
+        </p>
+        <span class="command-count">{{ filtered.length }} 项</span>
+      </div>
+    </template>
   </UiDialog>
 </template>
 <script lang="ts">
@@ -75,6 +96,8 @@ export interface CommandItem {
   id: string;
   label: string;
   group?: string;
+  hint?: string;
+  badge?: string;
   icon?: Component;
   keywords?: string;
   run: () => void | Promise<unknown>;
@@ -93,26 +116,25 @@ import {
 import { Search } from "@element-plus/icons-vue";
 import UiDialog from "./UiDialog.vue";
 import EmptyState from "./EmptyState.vue";
+import { filterCommands } from "./commandMatcher";
+
 const props = defineProps<{ modelValue: boolean; items: CommandItem[] }>();
 const emit = defineEmits<{ "update:modelValue": [value: boolean] }>();
 const listId = `command-results-${++paletteCount}`;
 const input = ref<HTMLInputElement>(),
   query = ref(""),
   selected = ref(0);
-function fuzzy(needle: string, haystack: string) {
-  let at = 0;
-  for (const char of haystack.toLocaleLowerCase()) {
-    if (char === needle[at]) at++;
-    if (at === needle.length) return true;
-  }
-  return needle.length === 0;
+
+const filtered = computed(() => filterCommands(props.items, query.value));
+
+function showGroupHeader(index: number): boolean {
+  if (query.value.trim()) return false;
+  const current = filtered.value[index]?.group;
+  if (!current) return false;
+  const prev = index > 0 ? filtered.value[index - 1]?.group : undefined;
+  return current !== prev;
 }
-const filtered = computed(() => {
-  const needle = query.value.trim().toLocaleLowerCase().replace(/\s+/g, "");
-  return props.items.filter((item) =>
-    fuzzy(needle, `${item.label} ${item.group || ""} ${item.keywords || ""}`)
-  );
-});
+
 function move(by: number) {
   if (filtered.value.length)
     selected.value =
@@ -208,10 +230,21 @@ kbd {
   list-style: none;
   padding: 10px 0 4px;
   margin: 0;
-  max-height: 46dvh;
+  max-height: 52dvh;
   overflow-y: auto;
   display: grid;
   gap: 2px;
+}
+.command-group-heading {
+  padding: 10px 14px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--c-subtle);
+  user-select: none;
+}
+.command-group-heading:first-child {
+  padding-top: 2px;
 }
 .command-results button {
   position: relative;
@@ -219,8 +252,8 @@ kbd {
   align-items: center;
   gap: 12px;
   width: 100%;
-  padding: 10px 14px;
-  min-height: 48px;
+  padding: 9px 14px;
+  min-height: 46px;
   border: 1px solid transparent;
   border-radius: 10px;
   background: transparent;
@@ -246,37 +279,72 @@ kbd {
 .command-results button.selected .command-icon {
   color: var(--c-ink);
 }
-.command-results button > span:first-of-type {
+.command-main {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.command-title {
   font-size: 13.5px;
   font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.command-results button > span:last-of-type {
+.command-main small {
+  display: block;
+  margin-top: 2px;
+  color: var(--c-muted);
+  font-size: 11.5px;
+  font-weight: 400;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.command-badge {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--c-line);
+  background: var(--c-surface);
+  color: var(--c-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.3;
+}
+.command-enter {
   font-family: var(--font-mono);
   font-size: 12px;
   color: var(--c-subtle);
   opacity: 0;
   transition: opacity var(--t-fast) var(--ease-expo);
 }
-.command-results button.selected > span:last-of-type {
+.command-results button.selected .command-enter {
   opacity: 1;
   color: var(--c-signal);
 }
-.command-results small {
-  display: block;
-  margin-top: 2px;
-  color: var(--c-muted);
-  font-size: 11.5px;
-  font-weight: 400;
+.command-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
 }
 .command-help {
   display: flex;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 14px;
   color: var(--c-subtle);
   font-family: var(--font-mono);
   font-size: 11px;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
   margin: 0;
+}
+.command-count {
+  color: var(--c-subtle);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  flex: 0 0 auto;
 }
 </style>

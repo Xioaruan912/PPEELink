@@ -224,10 +224,24 @@ import { ElMessageBox } from "element-plus";
 import IconSearch from "~icons/ph/magnifying-glass";
 import IconPulse from "~icons/ph/pulse";
 import IconList from "~icons/ph/list";
+import IconShield from "~icons/ph/shield-check";
+import IconTerminal from "~icons/ph/terminal-window";
+import IconFolder from "~icons/ph/folder-open";
+import IconCube from "~icons/ph/cube";
+import IconGauge from "~icons/ph/gauge";
+import IconLink from "~icons/ph/link-simple";
+import IconSliders from "~icons/ph/sliders-horizontal";
+import IconFlask from "~icons/ph/flask";
+import IconServer from "~icons/ph/hard-drives";
+import IconGear from "~icons/ph/gear-six";
+import IconMoon from "~icons/ph/moon";
+import IconKey from "~icons/ph/key";
+import IconSignOut from "~icons/ph/sign-out";
 
 import { usePermissionStore, useSettingsStore, useUserStore } from "@/store";
 import { ThemeEnum } from "@/enums/ThemeEnum";
 import { GetTestStatus } from "@/api/subcription/node";
+import { getMonitors } from "@/api/monitor";
 import TestStatusDialog from "@/components/TestStatusDialog.vue";
 import { CommandPalette, type CommandItem } from "@/ui";
 import { prefersReducedMotion } from "@/motion";
@@ -239,6 +253,10 @@ import {
   flattenNavigation,
   organizeNavigation,
 } from "./navigation";
+import {
+  buildCommandCatalog,
+  type CommandHostSummary,
+} from "./commandCatalog";
 
 const permission = usePermissionStore(),
   settings = useSettingsStore(),
@@ -326,39 +344,79 @@ async function logout() {
     /* Request layer reports API failures. */
   }
 }
-const commands = computed<CommandItem[]>(() => [
-  ...navigation.value.flatMap((group) =>
-    flattenNavigation([group]).map((item) => ({
-      id: item.path,
-      label: item.label,
-      group: group.label !== item.label ? group.label : undefined,
-      icon: item.icon,
-      keywords: `${item.path} ${item.hint || ""}`,
-      run: () => {
-        if (isExternal(item.path)) window.location.assign(item.path);
-        else return router.push(item.path);
-      },
-    }))
-  ),
-  { id: "theme", label: "切换主题", run: toggleTheme },
-  ...(isAdmin.value
-    ? [
-        {
-          id: "tasks",
-          label: "查看测试任务",
-          run: () => {
-            testVisible.value = true;
-          },
-        },
-      ]
-    : []),
-  {
-    id: "password",
-    label: "修改密码",
-    run: () => router.push("/system/user/set"),
-  },
-  { id: "logout", label: "退出登录", run: logout },
-]);
+const commandHosts = ref<CommandHostSummary[]>([]);
+let commandHostsFetchedAt = 0;
+let commandHostsLoading = false;
+
+async function ensureCommandHosts() {
+  if (commandHostsLoading) return;
+  const canOpenWorkspace = flattenNavigation(navigation.value).some(
+    (item) => item.path === "/monitor/workspace"
+  );
+  if (!canOpenWorkspace) return;
+  if (Date.now() - commandHostsFetchedAt < 30_000 && commandHosts.value.length)
+    return;
+  commandHostsLoading = true;
+  try {
+    const { data } = await getMonitors();
+    commandHosts.value = (data?.items || []).map((item) => ({
+      id: item.id,
+      name: item.name,
+      group: item.group,
+      sshHost: item.sshHost,
+      online: item.online,
+      hidden: item.hidden,
+    }));
+    commandHostsFetchedAt = Date.now();
+  } catch {
+    /* Non-fatal: keep static commands usable even if host telemetry fails. */
+  } finally {
+    commandHostsLoading = false;
+  }
+}
+
+watch(commandVisible, (open) => {
+  if (open) void ensureCommandHosts();
+});
+
+const commandIcons = {
+  ops: IconShield,
+  terminal: IconTerminal,
+  files: IconFolder,
+  docker: IconCube,
+  clash: IconGauge,
+  sub: IconLink,
+  rules: IconSliders,
+  diag: IconFlask,
+  server: IconServer,
+  settings: IconGear,
+  theme: IconMoon,
+  tasks: IconPulse,
+  password: IconKey,
+  logout: IconSignOut,
+};
+
+const commands = computed<CommandItem[]>(() =>
+  buildCommandCatalog({
+    navigation: navigation.value,
+    hosts: commandHosts.value,
+    isAdmin: isAdmin.value,
+    isDark: isDark.value,
+    icons: commandIcons,
+    navigate: (target) => {
+      if (typeof target === "string" && isExternal(target)) {
+        window.location.assign(target);
+        return;
+      }
+      return router.push(target);
+    },
+    toggleTheme,
+    openTasks: () => {
+      testVisible.value = true;
+    },
+    logout,
+  })
+);
 
 /* Sparse UNION-TEC Cursor-Reactive Micro-Crosshairs */
 const gridCanvas = ref<HTMLCanvasElement>();

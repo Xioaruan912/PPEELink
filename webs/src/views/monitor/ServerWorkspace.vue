@@ -107,7 +107,7 @@ async function load() {
       await router.replace({
         query: {
           ...route.query,
-          id: String(items.value[0].id),
+          id: String(id.value || items.value[0].id),
           tab: tab.value,
         },
       });

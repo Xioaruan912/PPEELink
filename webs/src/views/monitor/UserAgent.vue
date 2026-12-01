@@ -8,6 +8,7 @@ import {
   ref,
   watch,
 } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import gsap from "gsap";
 import { ElMessage, ElMessageBox } from "element-plus";
 import {
@@ -102,7 +103,27 @@ const sparklines = ref<SparklinesResponse | null>(null);
 const detailOpen = ref(false);
 const detailNode = ref<DetailNodeTarget | null>(null);
 const managerOpen = ref(false);
-const uaViewTab = ref<"clash" | "direct">("clash");
+const route = useRoute();
+const router = useRouter();
+const uaViewTab = ref<"clash" | "direct">(
+  route.query.tab === "direct" ? "direct" : "clash"
+);
+
+watch(
+  () => route.query.tab,
+  (q) => {
+    if (q === "direct" || q === "clash") {
+      uaViewTab.value = q;
+    }
+  }
+);
+
+function selectUaTab(next: "clash" | "direct") {
+  uaViewTab.value = next;
+  if (route.query.tab !== next) {
+    void router.replace({ query: { ...route.query, tab: next } });
+  }
+}
 const query = ref("");
 const statusFilter = ref<"all" | "ok" | "fail" | "untested">("all");
 let autoRefreshTimer: ReturnType<typeof setInterval> | null = null;
@@ -648,7 +669,7 @@ onBeforeUnmount(() => {
         class="ua-tab"
         :class="{ 'is-active': uaViewTab === 'clash' }"
         :aria-selected="uaViewTab === 'clash'"
-        @click="uaViewTab = 'clash'"
+        @click="selectUaTab('clash')"
       >
         <span>本机 Clash 控制台</span>
         <span class="ua-tab-sub">策略组 · UDP/NAT · 测速解锁 · 体检</span>
@@ -659,7 +680,7 @@ onBeforeUnmount(() => {
         class="ua-tab"
         :class="{ 'is-active': uaViewTab === 'direct' }"
         :aria-selected="uaViewTab === 'direct'"
-        @click="uaViewTab = 'direct'"
+        @click="selectUaTab('direct')"
       >
         <span>设备与直连实测</span>
         <span class="ua-tab-sub mono">{{ onlineProbes.length }}/{{ probes.length }}</span>
