@@ -4,12 +4,12 @@
 
 ## 核心能力（当前版本 `v1.26`）
 
-- **代理与转发托管 & 秒级唤醒**：自动拉取面板入站与端口转发配置，托管 Xray-core 与无域名自动 TLS 证书；支持防滥用长轮询秒级配置唤醒（单机限 1 连接 + 500ms 变更防抖 + 异常指数退避回退至 60s 周期）。
+- **代理与转发托管 & 秒级唤醒**：自动拉取面板入站与端口转发配置，托管 Xray-core 与无域名自动 TLS 证书；内置 `WebsiteCollector` 完整支持 TCP 与 SOCKS5 `UDP ASSOCIATE` 全双工流量统计；支持防滥用长轮询秒级配置唤醒（单机限 1 连接 + 500ms 变更防抖 + 异常指数退避回退至 60s 周期）。
 - **单机 Cloudflare WARP 按域名分流出口**：纯 Go 零依赖自动向 Cloudflare 注册免费 WARP WireGuard 凭据（持久化至 `warp.json`），原生注入 Xray-core `wireguard` 出站（`warp-out`），按预设平台（ChatGPT / Claude / Gemini / Netflix / Disney+ / TikTok / Google）分流解锁。
-- **原生解锁矩阵（`unlock-check`）**：由 VPS 本机出口直测 ChatGPT、Claude、Gemini、Netflix（全区/自制及标准国家码）、Disney+、YouTube、TikTok、Spotify，供面板展示并驱动 Clash 订阅智能分流。
-- **安全与隐私硬策略（`set-policy`）**：将 `WebShell 终端`、`文件浏览与上传`、`Docker 容器管理`、`允许远程自更新` 持久化到节点本地 `policy.json`，在主机侧直接拒绝关闭的功能请求。
+- **原生解锁矩阵（`unlock-check`）**：由 VPS 本机出口直测 ChatGPT、Claude、Gemini、Netflix（全区/自制及标准国家码）、Disney+、YouTube、TikTok、Spotify，供面板展示并实时驱动三端智能分流模板（`日常使用 / AI / 自建服务`）。
+- **安全与隐私硬策略（`set-policy`）**：将 `WebShell 终端`、`文件浏览与上传`、`Docker 容器管理`、`允许远程自更新` 持久化到节点本地 `policy.json`，在主机侧直接拒绝关闭的功能请求，并与面板「主机工作台」无缝联动。
 - **面板地址预检迁移（`set-panel-url`）**：收到新面板 URL 后先用当前令牌连通预检 `/api/v1/agent/spec`，验证通过后原子更新 systemd unit 中的 `-panel` 参数（兼容引号/无引号/等号写法）并平滑重启，防止填错域名导致失联。
-- **运维与安全体检**：支持内核 BBR / `qdisc` 调优、Xray 核心在线升级、Reality SNI VPS 侧实测评分（`sni-check`）、入站异常扫描审计与 `iptables` 封禁/解封、NextTrace 路由追踪及 iperf3 吞吐互测。
+- **运维与安全体检**：支持内核 BBR / `fq` / 16MB UDP 缓冲区调优、Xray 核心在线升级、Reality SNI VPS 侧实测评分（`sni-check`）、入站异常扫描审计与 `iptables` 封禁/解封、NextTrace 路由追踪及 iperf3 吞吐互测。
 
 ## 构建
 
