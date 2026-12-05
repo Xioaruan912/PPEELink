@@ -78,8 +78,12 @@ func RunServerNativeUnlock(ctx context.Context) ServerUnlockReport {
 			Proxy:               nil,
 			ForceAttemptHTTP2:   true,
 			TLSHandshakeTimeout: 6 * time.Second,
+			MaxIdleConns:        16,
+			MaxIdleConnsPerHost: 4,
+			IdleConnTimeout:     15 * time.Second,
 		},
 	}
+	defer client.CloseIdleConnections()
 
 	report := ServerUnlockReport{
 		CheckedAt: time.Now().UTC().Format(time.RFC3339),
