@@ -86,10 +86,12 @@ func refreshISPBg(iface *physicalInterface) {
 	client := &http.Client{
 		Timeout: 5 * time.Second,
 		Transport: &http.Transport{
-			Proxy:       nil,
-			DialContext: dialer.DialContext,
+			Proxy:             nil,
+			DialContext:       dialer.DialContext,
+			DisableKeepAlives: true,
 		},
 	}
+	defer client.CloseIdleConnections()
 
 	isp, pubIP := queryISPAndIP(client)
 	ispMu.Lock()

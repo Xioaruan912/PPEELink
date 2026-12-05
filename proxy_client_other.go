@@ -19,7 +19,9 @@ func newActiveProxyHTTPClient(timeout time.Duration) *http.Client {
 			ForceAttemptHTTP2:     true,
 			TLSHandshakeTimeout:   8 * time.Second,
 			ResponseHeaderTimeout: timeout,
+			MaxIdleConns:          16,
 			MaxIdleConnsPerHost:   8,
+			IdleConnTimeout:       15 * time.Second,
 		},
 	}
 }
@@ -37,7 +39,9 @@ func newDirectPhysicalHTTPClient(timeout time.Duration) *http.Client {
 			ForceAttemptHTTP2:     true,
 			TLSHandshakeTimeout:   8 * time.Second,
 			ResponseHeaderTimeout: timeout,
+			MaxIdleConns:          16,
 			MaxIdleConnsPerHost:   8,
+			IdleConnTimeout:       15 * time.Second,
 		},
 	}
 }

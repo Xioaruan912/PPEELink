@@ -81,12 +81,17 @@ func setClashConfig(apiURL, secret string) {
 	clashCfgMu.Unlock()
 }
 
+var clashAPITransport = &http.Transport{
+	Proxy:               nil, // loopback External Controller must never hit system proxy
+	MaxIdleConns:        8,
+	MaxIdleConnsPerHost: 4,
+	IdleConnTimeout:     30 * time.Second,
+}
+
 func clashHTTPClient(timeout time.Duration) *http.Client {
 	return &http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			Proxy: nil, // loopback External Controller must never hit system proxy
-		},
+		Timeout:   timeout,
+		Transport: clashAPITransport,
 	}
 }
 
@@ -355,6 +360,7 @@ func refreshClashProviders(ctx context.Context) (clashStatus, int, error) {
 			lastErr = err
 			continue
 		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 		if resp.StatusCode < 300 {
 			refreshed++
@@ -507,7 +513,9 @@ func newClashBatchHTTPClient(controller string, cfg clashRuntimeConfig, timeout 
 					ForceAttemptHTTP2:     true,
 					TLSHandshakeTimeout:   8 * time.Second,
 					ResponseHeaderTimeout: timeout,
+					MaxIdleConns:          8,
 					MaxIdleConnsPerHost:   4,
+					IdleConnTimeout:       15 * time.Second,
 				},
 			}
 		}
@@ -659,6 +667,7 @@ func runClashBatchTest(ctx context.Context, group string, requested []string, on
 		client := newClashBatchHTTPClient(st.Controller, rtCfg, 9*time.Second)
 		socksAddr := socksAddrFromClash(st.Controller, rtCfg)
 		items = append(items, testSingleClashNode(ctx, client, socksAddr, nodeName))
+		client.CloseIdleConnections()
 		if onProgress != nil {
 			snapshot := make([]clashNodeTestResult, len(items))
 			copy(snapshot, items)

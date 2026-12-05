@@ -143,8 +143,9 @@ func runNetDiag(ctx context.Context) *netDiagReport {
 		t0 := time.Now()
 		c := &http.Client{
 			Timeout:   3 * time.Second,
-			Transport: &http.Transport{Proxy: nil},
+			Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
 		}
+		defer c.CloseIdleConnections()
 		req, _ := http.NewRequestWithContext(ctx, http.MethodHead, "https://www.baidu.com", nil)
 		resp, err := c.Do(req)
 		rtt := int(time.Since(t0).Milliseconds())
@@ -192,6 +193,7 @@ func runNetDiag(ctx context.Context) *netDiagReport {
 		}
 		t0 := time.Now()
 		client := newClashBatchHTTPClient(st.Controller, rtCfg, 4*time.Second)
+		defer client.CloseIdleConnections()
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.cloudflare.com/cdn-cgi/trace", nil)
 		resp, err := client.Do(req)
 		rtt := int(time.Since(t0).Milliseconds())

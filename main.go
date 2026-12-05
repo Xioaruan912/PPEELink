@@ -23,7 +23,7 @@ import (
 	"github.com/sagernet/quic-go"
 )
 
-const agentVersion = "1.15"
+const agentVersion = "1.16"
 
 type userAgentConfigPatch struct {
 	PanelURL       string `json:"panelUrl,omitempty"`
@@ -178,7 +178,10 @@ func main() {
 	client := &http.Client{
 		Timeout: 40 * time.Second,
 		Transport: &http.Transport{
-			Proxy: nil,
+			Proxy:               nil,
+			MaxIdleConns:        8,
+			MaxIdleConnsPerHost: 4,
+			IdleConnTimeout:     60 * time.Second,
 		},
 	}
 	log.SetFlags(log.Ltime)
@@ -558,11 +561,15 @@ func sendJSONReport(ctx context.Context, client *http.Client, endpoint, token st
 		req.Header.Set("Authorization", "Probe "+token)
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := c.Do(req)
+		if attempt > 0 {
+			defer c.CloseIdleConnections()
+		}
 		if err != nil {
 			lastErr = err
 			time.Sleep(time.Duration(attempt+1) * 180 * time.Millisecond)
 			continue
 		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 		if resp.StatusCode >= 500 {
 			lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)

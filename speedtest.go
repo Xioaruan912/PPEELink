@@ -127,6 +127,7 @@ func runUserSpeedtest(ctx context.Context, mode string) speedtestReportPayload {
 	if mode == "proxy" || mode == "both" {
 		client := newActiveProxyHTTPClient(12 * time.Second)
 		r := runSingleChannelSpeedtest(ctx, client, "proxy", proxySpeedTarget, 5*time.Second)
+		client.CloseIdleConnections()
 		out.Proxy = &r
 	}
 	if mode == "direct" || mode == "both" {
@@ -137,6 +138,7 @@ func runUserSpeedtest(ctx context.Context, mode string) speedtestReportPayload {
 		}
 		target := pickDirectSpeedTarget(ctx, client)
 		r := runSingleChannelSpeedtest(ctx, client, "direct", target, dur)
+		client.CloseIdleConnections()
 		out.Direct = &r
 	}
 	return out

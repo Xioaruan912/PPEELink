@@ -49,7 +49,9 @@ type unlockReportPayload struct {
 
 func runNativeUnlock(ctx context.Context) unlockReportPayload {
 	proxyClient := newActiveProxyHTTPClient(9 * time.Second)
+	defer proxyClient.CloseIdleConnections()
 	directClient := newDirectPhysicalHTTPClient(5 * time.Second)
+	defer directClient.CloseIdleConnections()
 
 	var egress unlockEgressInfo
 	var directIP string

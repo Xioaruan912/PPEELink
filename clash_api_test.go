@@ -3,11 +3,15 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestDetectClashStatusReports401AndConnectsWithSecret(t *testing.T) {
@@ -126,5 +130,38 @@ func TestClashGlobalModeChainsGroupWhenProviderNodesNotInGlobal(t *testing.T) {
 	defer mu.Unlock()
 	if globalNow != "日常使用" || mode != "global" || dailyNow != "DMIT_USA" {
 		t.Fatalf("unexpected final state: mode=%s GLOBAL=%s daily=%s transitions=%v", mode, globalNow, dailyNow, transitions)
+	}
+}
+
+func TestClashHTTPClientReusesTransportAndConnections(t *testing.T) {
+	var newConns atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"version":"v1.19.33"}`))
+	}))
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			newConns.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+
+	c1 := clashHTTPClient(time.Second)
+	c2 := clashHTTPClient(2 * time.Second)
+	if c1.Transport != c2.Transport {
+		t.Fatalf("expected clashHTTPClient to share a single Transport")
+	}
+
+	for i := 0; i < 20; i++ {
+		c := clashHTTPClient(time.Second)
+		resp, err := clashDoRequest(context.Background(), c, http.MethodGet, srv.URL+"/version", "", nil)
+		if err != nil {
+			t.Fatalf("request %d failed: %v", i, err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	}
+	if got := newConns.Load(); got > 2 {
+		t.Fatalf("expected <=2 TCP connections for 20 sequential Clash API calls, got %d (possible connection leak)", got)
 	}
 }
