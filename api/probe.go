@@ -23,7 +23,7 @@ import (
 const probeOnlineWindow = 60 * time.Second
 
 // latestUserAgentVersion 与 userAgent 分支保持同步。
-const latestUserAgentVersion = "1.15"
+const latestUserAgentVersion = "1.16"
 
 // isOlderAgentVersion 比较形如 "1.14" 与 "1.15" 的点分版本号，仅在 cur 严格低于 latest 时返回 true。
 func isOlderAgentVersion(cur, latest string) bool {
