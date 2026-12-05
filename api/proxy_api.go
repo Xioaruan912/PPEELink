@@ -722,7 +722,7 @@ func agentServer(c *gin.Context) (*models.ProxyServer, bool) {
 		return nil, false
 	}
 	var s models.ProxyServer
-	if err := models.DB.Where("agent_token = ? AND kind = ?", models.HashAgentToken(token), models.ServerKindAgent).First(&s).Error; err != nil {
+	if err := models.DB.Where("agent_token = ? AND kind = ?", models.HashAgentToken(token), models.ServerKindAgent).Limit(1).Find(&s).Error; err != nil || s.ID == 0 {
 		if monitorServer, monitorErr := monitorAgent(token); monitorErr == nil {
 			return monitorServer, true
 		}
