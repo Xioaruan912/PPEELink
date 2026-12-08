@@ -94,12 +94,13 @@ func DeriveSS2022UserKey(uuid, method string) string {
 
 // Spec 面板下发给一台服务器的完整期望状态。
 type Spec struct {
-	DeploymentProfile string           `json:"deploymentProfile,omitempty"`
-	Relays            []relaycore.Spec `json:"relays,omitempty"`
-	Version           string           `json:"version"`
-	Enabled           bool             `json:"enabled"` // false 时停止 xray（一键停用）
-	APIPort           int              `json:"apiPort"`
-	Inbounds          []InboundSpec    `json:"inbounds"`
+	TrafficBatchVersion int              `json:"trafficBatchVersion,omitempty"`
+	DeploymentProfile   string           `json:"deploymentProfile,omitempty"`
+	Relays              []relaycore.Spec `json:"relays,omitempty"`
+	Version             string           `json:"version"`
+	Enabled             bool             `json:"enabled"` // false 时停止 xray（一键停用）
+	APIPort             int              `json:"apiPort"`
+	Inbounds            []InboundSpec    `json:"inbounds"`
 	// 防滥用：阻断访问内网与 BT 流量
 	BlockPrivate    bool `json:"blockPrivate"`
 	BlockBitTorrent bool `json:"blockBitTorrent"`
@@ -180,6 +181,7 @@ func (s Spec) Rev() string {
 	// Only configuration consumed by Xray/its relay belongs in this revision.
 	// Agent upgrades and metric sampling settings do not change proxy routing.
 	s.Monitor, s.AgentUpdate, s.AgentHash, s.Relays = nil, false, "", nil
+	s.TrafficBatchVersion = 0 // transport capability does not change Xray configuration
 	raw, _ := json.Marshal(s)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])[:16]
@@ -207,7 +209,8 @@ type Report struct {
 	Arch           string                      `json:"arch"`
 	Running        bool                        `json:"running"`
 	Error          string                      `json:"error"`
-	Traffic        map[string]Counter          `json:"traffic"`
+	Traffic        map[string]Counter          `json:"traffic,omitempty"`
+	TrafficBatch   *AccountTrafficBatch        `json:"trafficBatch,omitempty"`
 	Online         map[string]int              `json:"online"` // email -> 在线 IP 数
 	Uninstalled    bool                        `json:"uninstalled,omitempty"`
 	Monitor        *monitorcore.Metric         `json:"monitor,omitempty"`

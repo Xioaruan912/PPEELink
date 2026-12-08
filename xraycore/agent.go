@@ -39,7 +39,7 @@ type Updater interface {
 }
 
 // RunLoop 周期性地拉取期望状态、应用到 xray，并回报流量与运行状态。
-// 回报失败时把流量累计到下一轮，避免面板短暂不可达造成漏计。
+// 新面板使用落盘的账户流量批次，旧面板继续使用内存增量。
 // 面板要求卸载时，卸载 xray 并回报成功后返回 true。
 func RunLoop(ctx context.Context, src Source, runner *Runner, interval time.Duration) bool {
 	if interval <= 0 {
@@ -49,6 +49,39 @@ func RunLoop(ctx context.Context, src Source, runner *Runner, interval time.Dura
 	defer relays.Close()
 	relayRestoreErr := relays.Restore(ctx)
 	pending := map[string]Counter{}
+	outbox, outboxLoadErr := openAccountTrafficOutbox(runner.Dir)
+	collectAccountTraffic := func(traffic map[string]Counter) {
+		if outbox.active() {
+			outbox.collect(traffic)
+		} else if outboxLoadErr == nil {
+			for email, c := range traffic {
+				p := pending[email]
+				pending[email] = Counter{Up: p.Up + c.Up, Down: p.Down + c.Down}
+			}
+		}
+	}
+	flushAccountTraffic := func(report Report, supported bool) error {
+		if outboxLoadErr != nil {
+			return outboxLoadErr
+		}
+		for outbox.active() && outbox.hasPending() {
+			batch, err := outbox.prepare(supported)
+			if err != nil {
+				return err
+			}
+			if batch == nil {
+				return fmt.Errorf("面板不支持待确认的账户流量批次")
+			}
+			report.TrafficBatch = batch
+			if err := src.Report(ctx, report); err != nil {
+				return err
+			}
+			if err := outbox.acknowledge(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	websiteBatchID, pendingWebsites, spoolLoadErr := loadWebsiteBatch(runner.Dir)
 	ackWebsites := func() {
 		if len(pendingWebsites) > 0 {
@@ -93,6 +126,12 @@ func RunLoop(ctx context.Context, src Source, runner *Runner, interval time.Dura
 			report.Error = "恢复端口转发失败: " + relayRestoreErr.Error()
 			relayRestoreErr = nil
 		}
+		batchSupported := err == nil && spec.TrafficBatchVersion == AccountTrafficBatchVersion
+		if batchSupported && len(pending) == 0 && outboxLoadErr == nil && !outbox.active() {
+			if enableErr := outbox.enable(); enableErr != nil {
+				report.Error = "初始化账户流量批次失败: " + enableErr.Error()
+			}
+		}
 		if err == nil && spec.Uninstall {
 			if relayErr := relays.Apply(ctx, nil); relayErr != nil {
 				report.Error = "停止端口转发失败: " + relayErr.Error()
@@ -102,12 +141,16 @@ func RunLoop(ctx context.Context, src Source, runner *Runner, interval time.Dura
 			}
 			report.Relays = relays.Status()
 			// 先收最后一轮流量，再卸载
-			traffic, _, _ := runner.Collect(ctx)
-			for email, c := range traffic {
-				p := pending[email]
-				p.Up += c.Up
-				p.Down += c.Down
-				pending[email] = p
+			if outboxLoadErr == nil {
+				traffic, _, _ := runner.Collect(ctx)
+				collectAccountTraffic(traffic)
+				if outbox.active() {
+					if _, prepareErr := outbox.prepare(false); prepareErr != nil {
+						report.Error = "卸载前保存账户流量失败: " + prepareErr.Error()
+						_ = src.Report(ctx, report)
+						return false
+					}
+				}
 			}
 			// Stop forwarding before draining final counters. Do not delete the
 			// spool directory until every batch has a confirmed panel receipt.
@@ -132,6 +175,11 @@ func RunLoop(ctx context.Context, src Source, runner *Runner, interval time.Dura
 				ackWebsites()
 			}
 			report.WebsiteTraffic, report.WebsiteBatchID = nil, ""
+			if err := flushAccountTraffic(report, batchSupported); err != nil {
+				report.Error = "卸载前账户流量补报失败: " + err.Error()
+				_ = src.Report(ctx, report)
+				return false
+			}
 			if err := runner.Uninstall(); err != nil {
 				log.Printf("[xray] 卸载失败: %v", err)
 				report.Error = "卸载失败: " + err.Error()
@@ -143,6 +191,7 @@ func RunLoop(ctx context.Context, src Source, runner *Runner, interval time.Dura
 				log.Printf("[xray] 回报卸载结果失败: %v", err)
 				return false
 			}
+			pending = map[string]Counter{}
 			return report.Uninstalled
 		}
 		if err != nil {
@@ -162,7 +211,10 @@ func RunLoop(ctx context.Context, src Source, runner *Runner, interval time.Dura
 			if spec.AgentUpdate && spec.AgentHash != "" && report.AgentHash != spec.AgentHash {
 				if updater, ok := src.(Updater); ok {
 					// Persist/flush queued website data before replacing this process.
-					flushErr := collectWebsites()
+					flushErr := flushAccountTraffic(report, batchSupported)
+					if flushErr == nil {
+						flushErr = collectWebsites()
+					}
 					if flushErr == nil {
 						report.WebsiteTraffic, report.WebsiteBatchID = pendingWebsites, websiteBatchID
 						report.Rev = runner.Rev()
@@ -200,15 +252,27 @@ func RunLoop(ctx context.Context, src Source, runner *Runner, interval time.Dura
 				lastMonitor = time.Now()
 			}
 		}
-		traffic, online, err := runner.Collect(ctx)
-		if err != nil && report.Error == "" {
-			report.Error = err.Error()
+		var online map[string]int
+		accountErr := outboxLoadErr
+		if accountErr == nil {
+			var traffic map[string]Counter
+			traffic, online, err = runner.Collect(ctx)
+			if err != nil && report.Error == "" {
+				report.Error = err.Error()
+			}
+			collectAccountTraffic(traffic)
+			if outbox.active() {
+				report.TrafficBatch, accountErr = outbox.prepare(batchSupported)
+				if accountErr == nil && !batchSupported && outbox.hasPending() {
+					accountErr = fmt.Errorf("等待支持账户流量批次的面板")
+				}
+			}
 		}
-		for email, c := range traffic {
-			p := pending[email]
-			p.Up += c.Up
-			p.Down += c.Down
-			pending[email] = p
+		if accountErr != nil {
+			if report.Error != "" {
+				report.Error += "; "
+			}
+			report.Error += "账户流量积压: " + accountErr.Error()
 		}
 		if err := collectWebsites(); err != nil {
 			if report.Error != "" {
@@ -238,6 +302,11 @@ func RunLoop(ctx context.Context, src Source, runner *Runner, interval time.Dura
 			return false
 		}
 		pending = map[string]Counter{}
+		if report.TrafficBatch != nil {
+			if err := outbox.acknowledge(); err != nil {
+				log.Printf("[agent] 保存账户流量确认失败: %v", err)
+			}
+		}
 		ackWebsites()
 		return false
 	}
@@ -370,7 +439,19 @@ func (h *HTTPSource) Spec(ctx context.Context) (Spec, error) {
 }
 
 func (h *HTTPSource) Report(ctx context.Context, report Report) error {
-	return h.do(ctx, http.MethodPost, "/api/v1/agent/report", report, nil)
+	if report.TrafficBatch == nil {
+		return h.do(ctx, http.MethodPost, "/api/v1/agent/report", report, nil)
+	}
+	var ack struct {
+		TrafficBatchID string `json:"trafficBatchId"`
+	}
+	if err := h.do(ctx, http.MethodPost, "/api/v1/agent/report", report, &ack); err != nil {
+		return err
+	}
+	if ack.TrafficBatchID != report.TrafficBatch.ID() {
+		return fmt.Errorf("面板未确认账户流量批次")
+	}
+	return nil
 }
 
 func (h *HTTPSource) WaitSpecChange(ctx context.Context, since uint64) (bool, uint64, error) {
