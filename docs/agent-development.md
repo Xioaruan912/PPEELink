@@ -38,3 +38,20 @@ PPEELINK_AGENT_TEST_BINARY=/tmp/ppeelink-agent-integration.test go test ./integr
 
 此测试以独立子进程运行 Agent 的终端传输代码，验证所有者隔离、会话操作、一次性票据和重连。
 需要 root、systemd、tmux，并使用独立测试服务和临时目录，不操作用户现有会话。
+
+## 首次安装的发行信任
+
+新安装脚本只通过 HTTPS 生成，并要求面板从发行目录之外读取受信 Ed25519 公钥。已有 Agent 的拉取协议不变。启用公钥后，面板为升级/下载读取的 manifest 也必须带有效签名。
+
+1. 在可信、隔离的发行环境使用已有 Ed25519 私钥对构建产生的 **原样** `release.json` 生成分离签名：
+   `openssl pkeyutl -sign -rawin -inkey /secure/release-private.pem -in dist/release.json -out dist/release.json.sig`。
+2. 面板配置 `PPEELINK_AGENT_PUBLIC_KEY_FILE`，指向通过可信途径交付的 PEM 公钥。容器只读挂载公钥；不要把私钥放进面板、镜像、发行目录或仓库。一个环境缺公钥时不会生成 Linux 首装脚本。
+3. 将该发行的二进制、manifest 和签名作为同一代，切换完整目录或指向它的配置。不要就地改写正在服务的二进制。签名与 manifest 不匹配时安全失败；可以切回上一次已签名的整套发行。安装脚本从受信面板取得签名所绑定的架构摘要，再经 HTTPS 下载并验 SHA-256，失败不替换原程序。面板 TLS、本机部署环境和公钥配置仍属于信任边界。
+
+项目的 Compose 示例仅监听宿主回环，数据库、模板和日志各自持久化，不挂载覆盖镜像程序目录。对外访问前通过 HTTPS 反向代理配置面板，首次登录密码只从服务器私有终端读取（详见首次启动说明）。
+
+## 升级顺序与验收
+
+- 先升级面板，再升级 Server Agent，见 [账户流量批次](agent-account-traffic.md)。配置回退应保留 Agent 工作目录；存在未确认流量时不要降级 Agent。
+- 面板升级会要求重新登录；现有管理员及订阅绑定保持，自动化令牌需按新路由权限复验。新安装默认监听回环。用户 Agent 升级回执不跨面板重启保存，且同版本重装不能仅凭版本号确认。
+- 启用了旧云备份的实例，请先保管已有快照，再独立配置并验证 [备份密钥](webdav-encrypted-backup.md)。不得把 WebDAV 密码、备份密钥或签名私钥提交到仓库。

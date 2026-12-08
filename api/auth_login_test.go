@@ -38,7 +38,7 @@ func TestUserLoginWithCredentialsOnly(t *testing.T) {
 		}
 	})
 	models.DB = db
-	if err := db.AutoMigrate(&models.User{}); err != nil {
+	if err := db.AutoMigrate(&models.User{}, &models.PanelSession{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := (&models.User{Username: "admin", Password: "secret-123"}).Create(); err != nil {

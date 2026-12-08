@@ -2,9 +2,7 @@ package node
 
 import (
 	"fmt"
-	"io"
 	"log"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -120,7 +118,7 @@ func EncodeClashWithFlags(urls []string, flags map[string]NodeFlags, sqlconfig S
 	if len(proxys) == 0 {
 		return nil, ErrNoCompatibleNodes
 	}
-	return DecodeClash(proxys, sqlconfig.Clash)
+	return decodeClash(proxys, sqlconfig.Clash, sqlconfig.TemplateData)
 }
 
 // EncodeClashProxies 只输出 proxies 列表，供 proxy-provider 拉取。
@@ -598,26 +596,10 @@ func usesTLS(p Proxy) bool {
 
 // DecodeClash 用于解析 Clash 配置文件
 // loadClashTemplate 读取本地或远程 Clash 模板。
-func loadClashTemplate(yamlfile string) (map[interface{}]interface{}, error) {
-	var data []byte
-	var err error
-	if strings.Contains(yamlfile, "://") {
-		resp, err := remoteFetchClient.Get(yamlfile)
-		if err != nil {
-			log.Println("http.Get error", err)
-			return nil, err
-		}
-		defer resp.Body.Close()
-		data, err = io.ReadAll(resp.Body)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		data, err = os.ReadFile(yamlfile)
-		if err != nil {
-			log.Printf("error: %v", err)
-			return nil, err
-		}
+func loadClashTemplate(yamlfile string, prepared []byte) (map[interface{}]interface{}, error) {
+	data, err := templateData(yamlfile, prepared)
+	if err != nil {
+		return nil, err
 	}
 	config := make(map[interface{}]interface{})
 	if err := yaml.Unmarshal(data, &config); err != nil {
@@ -630,7 +612,10 @@ func loadClashTemplate(yamlfile string) (map[interface{}]interface{}, error) {
 // EncodeClashProvider 生成节点来自 proxy-provider 的 Clash 配置：客户端按 interval
 // 自动刷新节点，无需重新下载整份配置。各策略组的 filter 对 provider 同样生效。
 func EncodeClashProvider(yamlfile, providerName, providerURL, testURL string) ([]byte, error) {
-	config, err := loadClashTemplate(yamlfile)
+	return EncodeClashProviderPrepared(yamlfile, providerName, providerURL, testURL, nil)
+}
+func EncodeClashProviderPrepared(yamlfile, providerName, providerURL, testURL string, prepared []byte) ([]byte, error) {
+	config, err := loadClashTemplate(yamlfile, prepared)
 	if err != nil {
 		return nil, err
 	}
@@ -685,7 +670,10 @@ func EncodeClashProvider(yamlfile, providerName, providerURL, testURL string) ([
 
 // DecodeClash 用于解析 Clash 配置文件
 func DecodeClash(proxys []Proxy, yamlfile string) ([]byte, error) {
-	config, err := loadClashTemplate(yamlfile)
+	return decodeClash(proxys, yamlfile, nil)
+}
+func decodeClash(proxys []Proxy, yamlfile string, prepared []byte) ([]byte, error) {
+	config, err := loadClashTemplate(yamlfile, prepared)
 	if err != nil {
 		return nil, err
 	}

@@ -1,14 +1,17 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http/httptest"
+	"gorm.io/gorm"
 	"net/url"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"gopkg.in/yaml.v3"
@@ -62,43 +65,87 @@ func validateSubscriptionContent(client string, body []byte) error {
 	return nil
 }
 
-func lastKnownGoodArtifact(subscriptionID int, client string) (*models.SubscriptionArtifact, error) {
-	var pointer models.SubscriptionArtifactPointer
-	if err := models.DB.Where("subscription_id = ? AND client = ?", subscriptionID, strings.ToLower(client)).First(&pointer).Error; err != nil {
-		return nil, err
+const artifactRetention = 5
+
+// Fixed stripes bound lock memory. The expected pointer also guards against a
+// late build replacing a newer version produced by another process.
+var artifactPublishLocks [64]sync.Mutex
+
+func pointerID(tx *gorm.DB, id int, client string) (uint, error) {
+	var current uint
+	e := tx.Model(&models.SubscriptionArtifactPointer{}).Where("subscription_id = ? AND client = ?", id, client).Select("last_known_good_artifact_id").Scan(&current).Error
+	return current, e
+}
+func currentArtifact(tx *gorm.DB, id int, client string, pointer uint, withBody bool) (models.SubscriptionArtifact, error) {
+	var a models.SubscriptionArtifact
+	q := tx.Where("subscription_id = ? AND client = ? AND id = ?", id, client, pointer)
+	if !withBody {
+		q = q.Omit("content")
 	}
-	var artifact models.SubscriptionArtifact
-	if err := models.DB.First(&artifact, pointer.LastKnownGoodArtifactID).Error; err != nil {
-		return nil, err
+	e := q.First(&a).Error
+	return a, e
+}
+func saveArtifact(tx *gorm.DB, id int, client string, expected uint, body []byte, p preparedOutput) error {
+	cur, e := pointerID(tx, id, client)
+	if e != nil {
+		return e
 	}
-	return &artifact, nil
+	checksum := shaHex(body)
+	if cur != 0 {
+		a, e := currentArtifact(tx, id, client, cur, false)
+		if e != nil {
+			return e
+		}
+		if a.ContentChecksum == checksum && a.InputDigest == p.digest && a.ValidationStatus == "structure-valid" {
+			return nil
+		}
+	}
+	if expected != cur {
+		return errDeliveryChanged
+	}
+	a := models.SubscriptionArtifact{SubscriptionID: id, Client: client, InputDigest: p.digest, ContentChecksum: checksum, TemplateChecksum: p.templateDigest, RulesChecksum: p.rulesDigest, ByteSize: len(body), ValidationStatus: "structure-valid", TestStatus: "not-run", Content: body}
+	if e := tx.Create(&a).Error; e != nil {
+		return e
+	}
+	if cur == 0 {
+		ptr := models.SubscriptionArtifactPointer{SubscriptionID: id, Client: client, LastKnownGoodArtifactID: a.ID}
+		if e := tx.Create(&ptr).Error; e != nil {
+			return e
+		}
+	} else {
+		q := tx.Model(&models.SubscriptionArtifactPointer{}).Where("subscription_id = ? AND client = ? AND last_known_good_artifact_id = ?", id, client, cur).Update("last_known_good_artifact_id", a.ID)
+		if q.Error != nil {
+			return q.Error
+		}
+		if q.RowsAffected != 1 {
+			return errDeliveryChanged
+		}
+	}
+	retained := tx.Model(&models.SubscriptionArtifact{}).Select("id").Where("subscription_id = ? AND client = ?", id, client).Order("id DESC").Limit(artifactRetention)
+	return tx.Where("subscription_id = ? AND client = ? AND id NOT IN (?)", id, client, retained).Delete(&models.SubscriptionArtifact{}).Error
 }
 
-// rememberGoodArtifact 保存本次成功生成的内容作为该客户端的回退版本；
-// 内容未变时不写库，每个订阅每个客户端只保留最新一份。
-func rememberGoodArtifact(subscriptionID int, client string, body []byte, deliveryDigest string) {
-	client = strings.ToLower(client)
-	checksum := shaHex(body)
-	if current, err := lastKnownGoodArtifact(subscriptionID, client); err == nil && current.ContentChecksum == checksum && current.InputDigest == deliveryDigest {
-		return
+// Never replay an unknown scope or dynamic upstream; compatibility and byte
+// identity must match, and an older pointer is not a manual rollback target.
+func recoverArtifactFor(tx *gorm.DB, id int, key string, expected uint, p preparedOutput, app bool) ([]byte, error) {
+	if !p.canReplay || app || p.digest == "" || expected == 0 {
+		return nil, errDeliveryChanged
 	}
-	artifact := models.SubscriptionArtifact{
-		SubscriptionID: subscriptionID, Client: client, ContentChecksum: checksum,
-		InputDigest: deliveryDigest,
-		ByteSize:    len(body), ValidationStatus: "valid", TestStatus: "passed",
-		Content: append([]byte(nil), body...),
+	cur, e := pointerID(tx, id, key)
+	if e != nil {
+		return nil, e
 	}
-	if err := models.DB.Create(&artifact).Error; err != nil {
-		return
+	if cur != expected {
+		return nil, errDeliveryChanged
 	}
-	var pointer models.SubscriptionArtifactPointer
-	if err := models.DB.Where("subscription_id = ? AND client = ?", subscriptionID, client).First(&pointer).Error; err == nil {
-		_ = models.DB.Model(&pointer).Update("last_known_good_artifact_id", artifact.ID).Error
-	} else {
-		_ = models.DB.Create(&models.SubscriptionArtifactPointer{SubscriptionID: subscriptionID, Client: client, LastKnownGoodArtifactID: artifact.ID}).Error
+	a, e := currentArtifact(tx, id, key, cur, true)
+	if e != nil {
+		return nil, e
 	}
-	_ = models.DB.Where("subscription_id = ? AND client = ? AND id <> ?", subscriptionID, client, artifact.ID).
-		Delete(&models.SubscriptionArtifact{}).Error
+	if a.ValidationStatus != "structure-valid" || a.InputDigest != p.digest || len(a.Content) == 0 || shaHex(a.Content) != a.ContentChecksum {
+		return nil, errDeliveryChanged
+	}
+	return a.Content, nil
 }
 
 // shouldApplyAppRules 判断当前订阅请求是否应注入桌面/Android 应用进程规则。
@@ -122,64 +169,19 @@ func shouldApplyAppRules(client, userAgent string) bool {
 	return true
 }
 
-// buildSubscriptionOutput 在内存中渲染订阅；providerBase 用于 proxy-provider 模式拼接节点地址。
-func buildSubscriptionOutput(sub models.Subcription, client, providerBase string) ([]byte, error) {
-	return buildSubscriptionOutputWithOptions(sub, client, providerBase, client == "clash" || client == "singbox")
-}
-
-func buildSubscriptionOutputWithOptions(sub models.Subcription, client, providerBase string, applyAppRules bool) ([]byte, error) {
-	recorder := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequest("GET", "/", nil)
-	c.Set("subname", sub.Name)
-	c.Set("subToken", sub.Token)
-	c.Set("providerBase", providerBase)
-	c.Set("compatibilityClient", client)
-	switch clientFormat(client) {
-	case "clash", "clash-proxies":
-		c.Set("clashProxiesOnly", client == "clash-proxies")
-		GetClash(c)
-	case "surge":
-		GetSurge(c)
-	case "loon":
-		GetLoon(c)
-	case "v2ray", "shadowrocket":
-		GetV2ray(c)
-	case "singbox":
-		GetSingbox(c)
-	case "qx":
-		GetQX(c)
-	default:
-		return nil, fmt.Errorf("不支持的客户端: %s", client)
+// Helper for local previews/tests; public requests additionally recheck policy before delivery.
+func buildSubscriptionOutput(sub models.Subcription, client, base string) ([]byte, error) {
+	var state deliveryState
+	err := models.DB.Transaction(func(tx *gorm.DB) error { var e error; state, e = readDeliveryState(tx, sub); return e })
+	if err != nil {
+		return nil, err
 	}
-	body := recorder.Body.Bytes()
-	if len(body) == 0 {
-		return nil, fmt.Errorf("订阅生成结果为空")
+	app := client == "clash" || client == "singbox"
+	p, err := prepareOutput(context.Background(), state, client, base, state.sub.Pipeline, app)
+	if err != nil {
+		return nil, err
 	}
-	if recorder.Code == 422 {
-		return nil, node.ErrNoCompatibleNodes
-	}
-	if recorder.Code >= 400 {
-		return nil, fmt.Errorf("订阅生成失败 HTTP %d", recorder.Code)
-	}
-	var appConfig node.SqlConfig
-	_ = json.Unmarshal([]byte(sub.Config), &appConfig)
-	out := append([]byte(nil), body...)
-	if applyAppRules && (client == "clash" || client == "singbox") {
-		var err error
-		out, err = node.ApplyApplicationRules(client, out, appConfig)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if len(appConfig.CustomRules) > 0 && (client == "clash" || client == "loon" || client == "surge" || client == "singbox") {
-		var err error
-		out, err = node.ApplyCustomRules(client, out, appConfig)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
+	return p.render(state.sub, client, base, app)
 }
 
 var clientFileExt = map[string]string{
@@ -189,51 +191,95 @@ var clientFileExt = map[string]string{
 
 func serveSubscriptionClient(c *gin.Context, sub models.Subcription, client string) {
 	client = strings.ToLower(client)
-	var disabled []int
-	if err := models.DB.Model(&models.Node{}).Where("delivery_disabled = ?", true).Order("id").Pluck("id", &disabled).Error; err != nil {
-		c.String(500, "读取节点下发设置失败")
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
+	defer cancel()
+	var state deliveryState
+	var expected uint
+	var key string
+	var app bool
+	err := models.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var e error
+		state, e = readDeliveryState(tx, sub)
+		if e != nil {
+			return e
+		}
+		var cfg node.SqlConfig
+		if e = json.Unmarshal([]byte(state.sub.Config), &cfg); e != nil {
+			return e
+		}
+		key = client
+		app = len(cfg.AppRules) > 0 && shouldApplyAppRules(client, c.Request.UserAgent())
+		if len(cfg.AppRules) > 0 && !app {
+			c.Header("X-PPEELink-AppRules", "skipped")
+			if client == "clash" || client == "singbox" {
+				key += "-noapp"
+			}
+		}
+		expected, e = pointerID(tx, sub.ID, key)
+		return e
+	})
+	if err != nil {
+		c.String(502, "无法确认当前订阅下发范围")
 		return
 	}
-	deliveryDigest := node.CompatibilityRevision
-	if len(disabled) > 0 {
-		raw, _ := json.Marshal(disabled)
-		deliveryDigest = node.CompatibilityRevision + ":" + shaHex(raw)
-	}
-	var appConfig node.SqlConfig
-	_ = json.Unmarshal([]byte(sub.Config), &appConfig)
-
-	applyAppRules := len(appConfig.AppRules) > 0 && shouldApplyAppRules(client, c.Request.UserAgent())
-	if len(appConfig.AppRules) > 0 && !applyAppRules {
-		c.Header("X-PPEELink-AppRules", "skipped")
-	}
-
-	body, err := buildSubscriptionOutputWithOptions(sub, client, baseURL(c), applyAppRules)
-	if err == nil {
-		err = validateSubscriptionContent(client, body)
-	}
+	base := baseURL(c)
+	// Only configured policy is authoritative: caller query strings must not
+	// replace a saved exclusion/maximum. Produce the same profile as the UI link.
+	prepared, err := prepareOutput(ctx, state, client, base, state.sub.Pipeline, app)
 	if errors.Is(err, node.ErrNoCompatibleNodes) {
 		c.String(422, err.Error())
 		return
 	}
-	liveValid := err == nil
-	if !liveValid && applyAppRules {
-		c.String(502, "应用规则生成失败，请检查目标节点是否仍在订阅中")
+	if err != nil {
+		c.String(502, "无法确认订阅输入，已保留客户端上一版本")
 		return
 	}
-	artifactKey := client
-	if len(appConfig.AppRules) > 0 && !applyAppRules && (client == "clash" || client == "singbox") {
-		artifactKey = client + "-noapp"
+	body, renderErr := prepared.render(state.sub, client, base, app)
+	if errors.Is(renderErr, node.ErrNoCompatibleNodes) {
+		c.String(422, renderErr.Error())
+		return
 	}
-	if liveValid {
-		rememberGoodArtifact(sub.ID, artifactKey, body, deliveryDigest)
-	} else if artifact, lkgErr := lastKnownGoodArtifact(sub.ID, artifactKey); lkgErr == nil && len(artifact.Content) > 0 && artifact.InputDigest == deliveryDigest {
-		body, err = artifact.Content, nil
+	replay := false
+	lock := &artifactPublishLocks[uint(sub.ID)%uint(len(artifactPublishLocks))]
+	lock.Lock()
+	err = models.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		current, e := readDeliveryState(tx, sub)
+		if e != nil {
+			return e
+		}
+		if current.digest != state.digest {
+			return errDeliveryChanged
+		}
+		if prepared.localFile != "" {
+			data, e := node.SubscriptionTemplate(ctx, "", prepared.localFile)
+			if e != nil || shaHex(data) != prepared.templateDigest {
+				return errDeliveryChanged
+			}
+		}
+		if renderErr == nil {
+			return saveArtifact(tx, sub.ID, key, expected, body, prepared)
+		}
+		old, e := recoverArtifactFor(tx, sub.ID, key, expected, prepared, app)
+		if e != nil {
+			return e
+		}
+		body = old
+		replay = true
+		return nil
+	})
+	lock.Unlock()
+	if err != nil {
+		if errors.Is(err, errDeliveryChanged) {
+			c.String(409, "订阅已变化，请重新拉取")
+		} else {
+			c.String(502, "订阅生成失败，未下发旧配置")
+		}
+		return
+	}
+	if replay {
 		c.Header("X-SubLinkX-Artifact", "last-known-good")
 	}
-	if err != nil || len(body) == 0 {
-		c.String(502, "订阅生成失败，且没有可用的上一版本")
-		return
-	}
+	sub = state.sub
 	if info := subscriptionUserinfo(sub); info != "" {
 		c.Header("Subscription-Userinfo", info)
 	}

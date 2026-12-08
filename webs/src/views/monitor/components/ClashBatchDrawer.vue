@@ -166,7 +166,10 @@ async function saveAndReconnect() {
     if ((data?.okCount || 0) > 0) {
       ElMessage.success("Clash 连接参数已下发，正在重连…");
     } else {
-      ElMessage.warning("参数已保存，请先将用户 Agent 升级至最新版本后重试");
+      const result = data?.results?.[0];
+      ElMessage.warning(result
+        ? `${result.saved ? "面板已保存；" : ""}${result.message}`
+        : "设备未确认应用 Clash 参数");
     }
     emit("refresh");
     await fetchStatus();

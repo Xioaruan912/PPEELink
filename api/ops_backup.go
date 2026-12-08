@@ -1,10 +1,7 @@
 package api
 
 import (
-	"archive/tar"
-	"compress/gzip"
 	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -155,53 +152,15 @@ func ConfigBackupInspect(c *gin.Context) {
 }
 
 // ConfigBackupFull 完整备份：数据库一致性快照（VACUUM INTO）+ 模板目录，打包为 tar.gz 下载。
-// 包含节点、订阅、账户等全部数据，恢复时停服后解压覆盖 db/ 与 template/ 即可。
+// 本机下载未加密；应使用面板恢复入口，以便校验数据库、迁移凭据并注销所有会话。
 func ConfigBackupFull(c *gin.Context) {
-	dir, err := os.MkdirTemp("", "ppeelink-backup-")
+	archive, err := buildFullBackupArchiveBytes()
 	if err != nil {
-		c.JSON(500, gin.H{"code": "50000", "msg": "创建临时目录失败"})
-		return
-	}
-	defer os.RemoveAll(dir)
-	snapshot := filepath.Join(dir, "ppeelink.db")
-	if err := models.DB.Exec("VACUUM INTO ?", snapshot).Error; err != nil {
-		c.JSON(500, gin.H{"code": "50000", "msg": "数据库快照失败: " + err.Error()})
+		c.JSON(500, gin.H{"code": "50000", "msg": "无法生成完整备份: " + err.Error()})
 		return
 	}
 	name := "ppeelink-backup-" + time.Now().Format("20060102-150405") + ".tar.gz"
-	c.Header("Content-Type", "application/gzip")
 	c.Header("Content-Disposition", "attachment; filename="+name)
-	gz := gzip.NewWriter(c.Writer)
-	tw := tar.NewWriter(gz)
-	addFile := func(path, archiveName string) error {
-		info, err := os.Stat(path)
-		if err != nil || info.IsDir() {
-			return err
-		}
-		hdr, err := tar.FileInfoHeader(info, "")
-		if err != nil {
-			return err
-		}
-		hdr.Name = archiveName
-		if err := tw.WriteHeader(hdr); err != nil {
-			return err
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		_, err = io.Copy(tw, f)
-		return err
-	}
-	_ = addFile(snapshot, "db/ppeelink.db")
-	if entries, err := os.ReadDir(baseTemplateDir); err == nil {
-		for _, e := range entries {
-			if !e.IsDir() {
-				_ = addFile(filepath.Join(baseTemplateDir, e.Name()), "template/"+e.Name())
-			}
-		}
-	}
-	_ = tw.Close()
-	_ = gz.Close()
+	c.Header("Cache-Control", "no-store")
+	c.Data(200, "application/gzip", archive)
 }

@@ -83,3 +83,12 @@ export function getImportLinks(id: number) {
 export function createShortLink(data: any) {
   return request({ url: "/api/v1/shortlinks/create", method: "post", data });
 }
+
+export interface ArtifactSummary {
+  id: number; client: string; createdAt: string; bytes: number; current: boolean;
+  structure: "valid" | "legacy"; egressTest: "not-run";
+  change?: { previous: number; sizeDelta: number; content: boolean; inputs: boolean; template: boolean; rules: boolean };
+}
+export function getSubHistory(id: number) {
+  return request<ArtifactSummary[]>({ url: "/api/v1/subcription/history", method: "get", params: { id } });
+}

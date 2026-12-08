@@ -4,11 +4,9 @@ import { useUserStore } from "@/store";
 import { updateUserPassword } from "@/api/user";
 import { PageHeader, UiButton } from "@/ui";
 import { useI18n } from "vue-i18n";
-import { useRouter } from "vue-router";
 const { t } = useI18n();
 const userinfo = ref<any>();
 const userStore = useUserStore();
-const router = useRouter();
 const forced = computed(() => !!userStore.user.mustChangePassword);
 const username = ref("");
 const password = ref("");
@@ -78,16 +76,9 @@ async function resetPassword() {
       password: password.value.trim(),
     });
     password.value = "";
-    if (username.value.trim() === userinfo.value?.username) {
-      // 用户名未变，当前登录仍然有效
-      userStore.user.mustChangePassword = false;
-      ElMessage.success("密码已更新");
-      router.replace("/");
-    } else {
-      ElMessage.success("账户信息已更新，请重新登录。");
-      await userStore.resetToken();
-      window.location.reload();
-    }
+    ElMessage.success("账户信息已更新，请重新登录。");
+    await userStore.resetToken();
+    window.location.reload();
   } catch {
     /* API 层显示错误，保留表单供用户重试。 */
   } finally {

@@ -13,9 +13,16 @@ import (
 	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
+// SkipSubscriptionIPKey is set only by the subscription handler after normal
+// token authorization and matching an active, opt-in import observation.
+const SkipSubscriptionIPKey = "skipSubscriptionIP"
+
 // GetIp 记录订阅访问者 IP。归属地查询与落库放到后台执行，避免拖慢订阅下载。
 func GetIp(c *gin.Context) {
 	c.Next()
+	if c.GetBool(SkipSubscriptionIPKey) {
+		return
+	}
 	subname, ok := c.Get("subname")
 	if !ok {
 		return

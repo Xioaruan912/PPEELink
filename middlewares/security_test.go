@@ -41,16 +41,7 @@ func TestSecurityHeadersMiddleware(t *testing.T) {
 	}
 }
 
-func TestTokenRevocationAndTouchThrottle(t *testing.T) {
-	tok := "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZG1pbiJ9.sig"
-	if isTokenRevoked(tok) {
-		t.Fatal("fresh token should not be revoked")
-	}
-	RevokeToken(tok, time.Now().Add(time.Minute))
-	if !isTokenRevoked(tok) {
-		t.Fatal("revoked token should be rejected")
-	}
-
+func TestAPITokenTouchThrottle(t *testing.T) {
 	now := time.Now()
 	if !shouldTouchAPIToken(99901, now) {
 		t.Fatal("first touch should write")

@@ -1,6 +1,8 @@
 package api
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"fmt"
 	"log"
 	"ppeelink/middlewares"
@@ -99,20 +101,42 @@ func clearLoginFailures(key string) {
 	loginAttempts.Unlock()
 }
 
-// 获取token
-func GetToken(username string) (string, error) {
-	// 过期时间天
-	ExpireDays := models.ReadConfig().ExpireDays
-	c := &middlewares.JwtClaims{
-		Username: username,
+// Issue a distinct signed JWT for this login and save only its digest in SQLite.
+func getToken(user *models.User) (string, error) {
+	expireDays := models.ReadConfig().ExpireDays
+	if expireDays <= 0 || expireDays > 365 {
+		expireDays = 14
+	}
+	now := time.Now()
+	expiresAt := now.Add(24 * time.Hour * time.Duration(expireDays))
+	var randomID [24]byte
+	if _, err := rand.Read(randomID[:]); err != nil {
+		return "", err
+	}
+	claims := &middlewares.JwtClaims{
+		Username: user.Username,
+		UserID:   user.ID,
 		StandardClaims: jwt.StandardClaims{
-			ExpiresAt: time.Now().Add(time.Hour * 24 * time.Duration(ExpireDays)).Unix(), // 设置过期时间
-			IssuedAt:  time.Now().Unix(),                                                 // 签发时间
-			Subject:   username,                                                          // 用户
+			ExpiresAt: expiresAt.Unix(),
+			IssuedAt:  now.Unix(),
+			Id:        base64.RawURLEncoding.EncodeToString(randomID[:]),
+			Subject:   user.Username,
 		},
 	}
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, c)
-	return token.SignedString(middlewares.Secret)
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	signed, err := token.SignedString(middlewares.Secret)
+	if err != nil {
+		return "", err
+	}
+	session := models.PanelSession{
+		Digest: models.PanelSessionDigest(signed),
+		UserID: user.ID, AuthEpoch: user.AuthEpoch,
+		ExpiresAt: expiresAt,
+	}
+	if err := models.DB.Create(&session).Error; err != nil {
+		return "", err
+	}
+	return signed, nil
 }
 
 // 用户登录
@@ -142,9 +166,9 @@ func UserLogin(c *gin.Context) {
 	}
 	clearLoginFailures(attemptKey)
 	// 生成token
-	token, err := GetToken(username)
+	token, err := getToken(user)
 	if err != nil {
-		log.Println("获取token失败", err)
+		log.Println("无法创建面板登录会话")
 		c.JSON(400, gin.H{
 			"msg": "获取token失败",
 		})
@@ -164,21 +188,14 @@ func UserLogin(c *gin.Context) {
 	})
 }
 func UserOut(c *gin.Context) {
-	if raw, ok := c.Get("jwtToken"); ok {
-		if tokenStr, isStr := raw.(string); isStr && tokenStr != "" {
-			exp := time.Now().Add(24 * time.Hour)
-			if rawExp, okExp := c.Get("jwtExp"); okExp {
-				if t, isTime := rawExp.(time.Time); isTime {
-					exp = t
-				}
-			}
-			middlewares.RevokeToken(tokenStr, exp)
-		}
+	digest := c.GetString("jwtSessionDigest")
+	if digest == "" {
+		c.JSON(401, gin.H{"code": 401, "msg": "缺少登录会话"})
+		return
 	}
-	if _, Is := c.Get("username"); Is {
-		c.JSON(200, gin.H{
-			"code": "00000",
-			"msg":  "退出成功",
-		})
+	if err := models.DB.Where("digest = ?", digest).Delete(&models.PanelSession{}).Error; err != nil {
+		c.JSON(503, gin.H{"code": 503, "msg": "无法退出登录，请重试"})
+		return
 	}
+	c.JSON(200, gin.H{"code": "00000", "msg": "退出成功"})
 }

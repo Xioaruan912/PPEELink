@@ -52,11 +52,16 @@ func activeAccounts(now time.Time) ([]models.ProxyAccount, error) {
 
 // BuildServerSpec 一台服务器的期望状态：启用的入站 × 有效账户。
 func BuildServerSpec(server models.ProxyServer) (xraycore.Spec, error) {
+	trafficBatchVersion := 0
+	if server.Kind == models.ServerKindAgent {
+		trafficBatchVersion = xraycore.AccountTrafficBatchVersion
+	}
 	if server.Removing {
-		return xraycore.Spec{Uninstall: true}, nil
+		return xraycore.Spec{Uninstall: true, TrafficBatchVersion: trafficBatchVersion}, nil
 	}
 	spec := xraycore.Spec{
-		DeploymentProfile: "xui-v2.9.3", Version: xraycore.DefaultVersion, Enabled: server.Enabled, APIPort: xrayAPIPort,
+		TrafficBatchVersion: trafficBatchVersion,
+		DeploymentProfile:   "xui-v2.9.3", Version: xraycore.DefaultVersion, Enabled: server.Enabled, APIPort: xrayAPIPort,
 		BlockPrivate: true, BlockBitTorrent: true, AutoFirewall: server.AutoFirewall,
 		Monitor:        &xraycore.MonitorSpec{Enabled: server.MonitorEnabled, IntervalSeconds: 60},
 		WebsiteTraffic: &xraycore.WebsiteTrafficSpec{Enabled: server.WebsiteTrafficEnabled, BucketSeconds: 3600},
@@ -200,10 +205,19 @@ func ApplyServerReport(server models.ProxyServer, report xraycore.Report) error 
 		if err := applyWebsiteTraffic(tx, server.ID, report, now); err != nil {
 			return err
 		}
-		for email, c := range report.Traffic {
-			if id, ok := userIDFromEmail(email); ok {
-				if err := models.AddProxyTraffic(tx, day, id, server.ID, c.Up, c.Down); err != nil {
-					return err
+		if report.TrafficBatch != nil {
+			if len(report.Traffic) != 0 {
+				return errInvalidAccountTrafficBatch
+			}
+			if err := applyAccountTrafficBatch(tx, server.ID, day, report.TrafficBatch); err != nil {
+				return err
+			}
+		} else {
+			for email, c := range report.Traffic {
+				if id, ok := userIDFromEmail(email); ok {
+					if err := models.AddProxyTraffic(tx, day, id, server.ID, c.Up, c.Down); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -865,15 +879,23 @@ func quotaPeriod(now time.Time, resetDay int) (time.Time, time.Time) {
 
 // serverQuota 统计服务器本周期已用流量（按每日记录累加）。
 func serverQuota(s models.ProxyServer, now time.Time) serverQuotaState {
+	q, _ := serverQuotaTx(models.DB, s, now)
+	return q
+}
+func serverQuotaTx(tx *gorm.DB, s models.ProxyServer, now time.Time) (serverQuotaState, error) {
 	start, next := quotaPeriod(now, s.ResetDay)
 	var used int64
-	models.DB.Model(&models.ProxyTraffic{}).Select("COALESCE(SUM(up + down), 0)").
-		Where("server_id = ? AND day >= ?", s.ID, start.Format("2006-01-02")).Scan(&used)
-	if models.DB.Migrator().HasTable(&models.AgentRelayDay{}) {
+	if err := tx.Model(&models.ProxyTraffic{}).Select("COALESCE(SUM(up + down), 0)").
+		Where("server_id = ? AND day >= ?", s.ID, start.Format("2006-01-02")).Scan(&used).Error; err != nil {
+		return serverQuotaState{}, err
+	}
+	if tx.Migrator().HasTable(&models.AgentRelayDay{}) {
 		var raw int64
-		models.DB.Model(&models.AgentRelayDay{}).Select("COALESCE(SUM(up + down),0)").Where("server_id = ? AND day >= ?", s.ID, start.Format("2006-01-02")).Scan(&raw)
+		if err := tx.Model(&models.AgentRelayDay{}).Select("COALESCE(SUM(up + down),0)").Where("server_id = ? AND day >= ?", s.ID, start.Format("2006-01-02")).Scan(&raw).Error; err != nil {
+			return serverQuotaState{}, err
+		}
 		used += raw
 	}
 	return serverQuotaState{Used: used, Limit: s.TrafficLimit, ResetAt: next,
-		Over: s.TrafficLimit > 0 && used >= s.TrafficLimit}
+		Over: s.TrafficLimit > 0 && used >= s.TrafficLimit}, nil
 }

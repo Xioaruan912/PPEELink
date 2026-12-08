@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -44,33 +45,25 @@ func ProxyServerList(c *gin.Context) {
 	if m, err := readAgentRelease(); err == nil {
 		latestVer = m.Version
 	}
-	day := time.Now().Format("2006-01-02")
+	now := time.Now()
+	metrics, err := loadProxyServerMetrics(models.DB.WithContext(c.Request.Context()), servers, now)
+	if err != nil {
+		c.JSON(500, gin.H{"code": "50000", "msg": "读取服务器流量或状态失败"})
+		return
+	}
 	clashByServer, _ := loadClashSnapshotsByServerID()
 	views := make([]serverView, 0, len(servers))
 	for _, s := range servers {
-		v := serverView{ProxyServer: s, Inbounds: []models.ProxyInbound{}, LatestAgentVersion: latestVer}
+		data := metrics[s.ID]
+		_, next := quotaPeriod(now, s.ResetDay)
+		v := serverView{
+			ProxyServer: s, Inbounds: data.inbounds, LatestAgentVersion: latestVer,
+			AgentHash: data.agentHash, Online: s.LastSeenAt != nil && now.Sub(*s.LastSeenAt) < 3*time.Minute,
+			TodayUp: data.up, TodayDown: data.down, Users: data.users,
+			Quota: serverQuotaState{Used: data.used, Limit: s.TrafficLimit, ResetAt: next, Over: s.TrafficLimit > 0 && data.used >= s.TrafficLimit},
+		}
 		if merged := buildMergedServerUnlockReport(&s, clashByServer); merged != nil {
 			v.Unlock = merged
-		}
-		models.DB.Where("server_id = ?", s.ID).Order("id asc").Find(&v.Inbounds)
-		v.Online = s.LastSeenAt != nil && time.Since(*s.LastSeenAt) < 3*time.Minute
-		var sum struct{ Up, Down int64 }
-		models.DB.Model(&models.ProxyTraffic{}).Select("COALESCE(SUM(up),0) AS up, COALESCE(SUM(down),0) AS down").
-			Where("day = ? AND server_id = ?", day, s.ID).Scan(&sum)
-		if models.DB.Migrator().HasTable(&models.AgentRelayDay{}) {
-			var raw struct{ Up, Down int64 }
-			models.DB.Model(&models.AgentRelayDay{}).Select("COALESCE(SUM(up),0) AS up, COALESCE(SUM(down),0) AS down").Where("server_id = ? AND day = ?", s.ID, day).Scan(&raw)
-			sum.Up += raw.Up
-			sum.Down += raw.Down
-		}
-		v.TodayUp, v.TodayDown = sum.Up, sum.Down
-		var users int64
-		models.DB.Model(&models.ProxyTraffic{}).Where("day = ? AND server_id = ?", day, s.ID).Distinct("user_id").Count(&users)
-		v.Users = int(users)
-		v.Quota = serverQuota(s, time.Now())
-		var monitor models.Monitor
-		if err := models.DB.Select("agent_hash").Where("proxy_server_id = ?", s.ID).First(&monitor).Error; err == nil {
-			v.AgentHash = monitor.AgentHash
 		}
 		views = append(views, v)
 	}
@@ -109,7 +102,7 @@ func validHost(host string) bool {
 }
 
 func installCommand(c *gin.Context, token string) string {
-	return fmt.Sprintf("curl -fsSL -H 'Authorization: Agent %s' %s/agent/install.sh | sh", token, baseURL(c))
+	return installerCommand(baseURL(c), token, "Agent", "/agent/install.sh")
 }
 
 // ProxyServerSave 新建或修改服务器。新建 agent 服务器时返回一次性的令牌与安装命令。
@@ -612,21 +605,10 @@ type accountView struct {
 
 // ProxyAccountList 所有账户的自建节点权限、配额与用量（未开通的也列出，便于开通）。
 func ProxyAccountList(c *gin.Context) {
-	var users []models.User
-	models.DB.Order("id asc").Find(&users)
-	day := time.Now().Format("2006-01-02")
-	now := time.Now()
-	list := make([]accountView, 0, len(users))
-	for _, u := range users {
-		var acc models.ProxyAccount
-		if models.DB.Where("user_id = ?", u.ID).First(&acc).Error != nil {
-			acc = models.ProxyAccount{UserID: u.ID}
-		}
-		var today struct{ Total int64 }
-		models.DB.Model(&models.ProxyTraffic{}).Select("COALESCE(SUM(up+down),0) AS total").
-			Where("day = ? AND user_id = ?", day, u.ID).Scan(&today)
-		list = append(list, accountView{ProxyAccount: acc, Username: u.Username, Nickname: u.Nickname,
-			TodayBytes: today.Total, Active: !u.Disabled && acc.Active(now)})
+	list, err := loadProxyAccounts(models.DB.WithContext(c.Request.Context()), time.Now())
+	if err != nil {
+		c.JSON(500, gin.H{"code": "50000", "msg": "读取账户流量或配额失败"})
+		return
 	}
 	c.JSON(200, gin.H{"code": "00000", "data": list, "msg": "自建节点账户"})
 }
@@ -766,11 +748,19 @@ func AgentReport(c *gin.Context) {
 		return
 	}
 	if err := ApplyServerReport(*s, report); err != nil {
+		if errors.Is(err, errInvalidAccountTrafficBatch) {
+			c.JSON(400, gin.H{"code": "40000", "msg": "账户流量批次格式错误"})
+			return
+		}
 		c.JSON(500, gin.H{"code": "50000", "msg": "记录失败"})
 		return
 	}
 	if s.Removing && report.Uninstalled {
 		purgeProxyServer(*s)
+	}
+	if report.TrafficBatch != nil {
+		c.JSON(200, gin.H{"code": "00000", "msg": "ok", "data": gin.H{"trafficBatchId": report.TrafficBatch.ID()}})
+		return
 	}
 	c.JSON(200, gin.H{"code": "00000", "msg": "ok"})
 }
@@ -783,7 +773,12 @@ func AgentInstallScript(c *gin.Context) {
 	}
 	token := strings.TrimSpace(strings.TrimPrefix(c.GetHeader("Authorization"), "Agent "))
 	panel := baseURL(c)
-	script := agentInstallScript(panel, token, "agent")
+	script, err := signedAgentInstaller(panel, token, "agent")
+	if err != nil {
+		c.String(503, "%s", err.Error())
+		return
+	}
+	c.Header("Cache-Control", "no-store")
 	c.Data(200, "text/x-shellscript; charset=utf-8", []byte(script))
 }
 

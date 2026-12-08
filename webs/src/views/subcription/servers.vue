@@ -2,7 +2,6 @@
 import PageHeader from "@/ui/PageHeader.vue";
 import {
   computed,
-  nextTick,
   onBeforeUnmount,
   onMounted,
   reactive,
@@ -60,36 +59,72 @@ const accounts = ref<ProxyAccount[]>([]);
 const traffic = ref<DailyTraffic[]>([]);
 const loading = ref(true);
 const loadError = ref("");
+const hasServerSnapshot = ref(false);
+const hasAccountSnapshot = ref(false);
 const root = ref<HTMLElement>();
 
-async function load(quiet = false) {
-  if (!quiet) loading.value = true;
-  loadError.value = "";
-  try {
-    const [s, a, t] = await Promise.all([
-      listProxyServers(),
-      listProxyAccounts(),
-      getProxyTraffic(30),
-    ]);
-    servers.value = s.data || [];
-    accounts.value = a.data || [];
-    traffic.value = t.data || [];
-  } catch (e: any) {
-    loadError.value = e?.message || "请检查网络后重试";
-  } finally {
-    if (!quiet) {
-      loading.value = false;
-      await nextTick();
-    }
+let inFlight: Promise<void> | undefined;
+let periodicRefreshes = 0;
+let disposed = false;
+
+function load(quiet = false, summaryOnly = false): Promise<void> {
+  if (disposed) return Promise.resolve();
+  if (inFlight) {
+    // Coalesce polling; an explicit refresh after a save still reads fresh data.
+    return summaryOnly ? inFlight : inFlight.then(() => load(quiet));
   }
+  if (!quiet) loading.value = true;
+  inFlight = (async () => {
+    try {
+      const [s, a, t] = await Promise.allSettled([
+        listProxyServers(),
+        summaryOnly ? Promise.resolve(undefined) : listProxyAccounts(),
+        summaryOnly ? Promise.resolve(undefined) : getProxyTraffic(30)
+      ] as const);
+      if (disposed) return;
+      if (s.status === "fulfilled") {
+        servers.value = s.value.data || [];
+        hasServerSnapshot.value = true;
+      }
+      if (a.status === "fulfilled" && a.value) {
+        accounts.value = a.value.data || [];
+        hasAccountSnapshot.value = true;
+      }
+      if (t.status === "fulfilled" && t.value) traffic.value = t.value.data || [];
+      // A failure does not replace another section's last known-good data.
+      if (s.status === "rejected" || a.status === "rejected" || t.status === "rejected") {
+        loadError.value = hasServerSnapshot.value
+          ? "部分数据刷新失败。已有结果仍保留，未读取的数据不代表为零。"
+          : "服务器列表暂时无法读取，请重试。";
+      } else if (!summaryOnly) {
+        loadError.value = "";
+      }
+    } finally {
+      if (!quiet && !disposed) loading.value = false;
+      inFlight = undefined;
+    }
+  })();
+  return inFlight;
 }
-// 服务器每分钟回报一次，页面每 20 秒静默刷新状态
+
 let timer: ReturnType<typeof setInterval> | undefined;
+function onVisible() {
+  if (!document.hidden) void load(true, true);
+}
 onMounted(() => {
   void load();
-  timer = setInterval(() => void load(true), 20000);
+  document.addEventListener("visibilitychange", onVisible);
+  timer = setInterval(() => {
+    if (document.hidden || inFlight) return;
+    periodicRefreshes++;
+    void load(true, periodicRefreshes % 3 !== 0);
+  }, 20000);
 });
-onBeforeUnmount(() => clearInterval(timer));
+onBeforeUnmount(() => {
+  disposed = true;
+  clearInterval(timer);
+  document.removeEventListener("visibilitychange", onVisible);
+});
 
 const todayTotal = computed(() =>
   servers.value.reduce(
@@ -531,8 +566,9 @@ function formatUnlockBadge(it: ServerUnlockItem) {
       </div>
     </header>
 
+    <p v-if="loadError && hasServerSnapshot" role="status" class="info">{{ loadError }}</p>
     <EmptyState
-      v-if="loadError"
+      v-if="loadError && !hasServerSnapshot"
       size="section"
       title="无法加载"
       :description="loadError"
@@ -560,7 +596,7 @@ function formatUnlockBadge(it: ServerUnlockItem) {
         <div class="tm">
           <span class="tm-label">开通账户</span>
           <span class="tm-value mono"
-            >{{ openAccounts }}<small>/ {{ accounts.length }}</small></span
+            >{{ hasAccountSnapshot ? openAccounts : "未知" }}<small v-if="hasAccountSnapshot">/ {{ accounts.length }}</small></span
           >
         </div>
         <div class="tm tm-traffic">

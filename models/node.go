@@ -340,16 +340,19 @@ func GetAllNodeList() ([]Node, error) {
 
 // GloballyHiddenNodeIDs returns nodes hidden directly or indirectly by a hidden group.
 func GloballyHiddenNodeIDs() (map[int]bool, error) {
+	return GloballyHiddenNodeIDsTx(DB)
+}
+func GloballyHiddenNodeIDsTx(tx *gorm.DB) (map[int]bool, error) {
 	result := map[int]bool{}
 	var direct []int
-	if err := DB.Model(&Node{}).Where("hidden = ?", true).Pluck("id", &direct).Error; err != nil {
+	if err := tx.Model(&Node{}).Where("hidden = ?", true).Pluck("id", &direct).Error; err != nil {
 		return nil, err
 	}
 	for _, id := range direct {
 		result[id] = true
 	}
 	var grouped []int
-	err := DB.Table("group_node_nodes AS x").Distinct("x.node_id").
+	err := tx.Table("group_node_nodes AS x").Distinct("x.node_id").
 		Joins("JOIN group_nodes AS g ON g.id = x.group_node_id AND g.deleted_at IS NULL").
 		Where("g.hidden = ?", true).Pluck("x.node_id", &grouped).Error
 	if err != nil {

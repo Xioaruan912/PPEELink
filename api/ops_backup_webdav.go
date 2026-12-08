@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -22,64 +24,145 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
+	"ppeelink/internal/backupcrypto"
 	"ppeelink/models"
 )
 
 var fullRestoreMu sync.Mutex
+var webDAVBackupMu sync.Mutex
 
-// buildFullBackupArchiveBytes 生成完整备份 tar.gz 字节流（SQLite VACUUM INTO 一致性快照 + template/）。
+const maxFullArchive = 256 << 20
+const maxTemplateEntry = 16 << 20
+const maxTemplateTotal = 128 << 20
+const maxTemplateCount = 2048
+const encryptedSuffix = ".tar.gz.enc"
+
+func readWebDAVBounded(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, errors.New("文件超过支持的备份大小")
+	}
+	return data, nil
+}
+
+// Run all migrations/validation on the private copy, never the live restore
+// target. Repack after redaction so retired rows are not left on free pages.
+func prepareSnapshotDB(filename string) error {
+	db, err := gorm.Open(sqlite.Open(filename), &gorm.Config{})
+	if err != nil {
+		return errors.New("无法打开备份数据库")
+	}
+	pool, err := db.DB()
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	pool.SetMaxOpenConns(1)
+	var integrity string
+	if err := db.Raw("PRAGMA integrity_check").Scan(&integrity).Error; err != nil || integrity != "ok" {
+		return errors.New("备份数据库完整性校验失败")
+	}
+	if !db.Migrator().HasTable(&models.User{}) {
+		return errors.New("备份数据库缺少用户表")
+	}
+	if err := db.Exec("PRAGMA secure_delete=ON").Error; err != nil {
+		return err
+	}
+	if err := db.AutoMigrate(&models.WebDAVBackupSetting{}); err != nil {
+		return err
+	}
+	if err := models.MigrateLegacyWebDAVCredentials(db); err != nil {
+		return err
+	}
+	if err := models.PrepareRestoredSessions(db); err != nil {
+		return err
+	}
+	if err := db.Exec("VACUUM").Error; err != nil {
+		return err
+	}
+	return db.Exec("PRAGMA wal_checkpoint(TRUNCATE)").Error
+}
+
+// A local manual download remains an explicitly unencrypted archive. The WebDAV
+// uploader below requires a key and never accepts this format as upload input.
 func buildFullBackupArchiveBytes() ([]byte, error) {
 	dir, err := os.MkdirTemp("", "ppeelink-full-backup-")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
-
 	snapshot := filepath.Join(dir, "ppeelink.db")
 	if err := models.DB.Exec("VACUUM INTO ?", snapshot).Error; err != nil {
 		return nil, fmt.Errorf("数据库快照失败: %w", err)
 	}
-
+	if err := prepareSnapshotDB(snapshot); err != nil {
+		return nil, err
+	}
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
-	addFile := func(diskPath, archiveName string) error {
-		info, err := os.Stat(diskPath)
-		if err != nil || info.IsDir() {
-			return err
+	add := func(filename, name string, limit int64) (int64, error) {
+		f, err := os.Open(filename)
+		if err != nil {
+			return 0, err
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil {
+			return 0, err
+		}
+		if !info.Mode().IsRegular() || info.Size() > limit {
+			return 0, errors.New("备份条目类型或大小不受支持")
+		}
+		if keyFile := strings.TrimSpace(os.Getenv(backupcrypto.KeyFileEnv)); keyFile != "" {
+			if ki, e := os.Stat(keyFile); e == nil && os.SameFile(ki, info) {
+				return 0, errors.New("独立备份密钥不可存放在备份目录内")
+			}
 		}
 		hdr, err := tar.FileInfoHeader(info, "")
 		if err != nil {
-			return err
+			return 0, err
 		}
-		hdr.Name = archiveName
+		hdr.Name = name
 		if err := tw.WriteHeader(hdr); err != nil {
-			return err
+			return 0, err
 		}
-		f, err := os.Open(diskPath)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		_, err = io.Copy(tw, f)
-		return err
+		return io.CopyN(tw, f, info.Size())
 	}
-
-	if err := addFile(snapshot, "db/ppeelink.db"); err != nil {
+	if _, err := add(snapshot, "db/ppeelink.db", maxFullArchive); err != nil {
 		return nil, err
 	}
-	if entries, err := os.ReadDir(baseTemplateDir); err == nil {
-		for _, e := range entries {
-			if !e.IsDir() {
-				_ = addFile(filepath.Join(baseTemplateDir, e.Name()), "template/"+e.Name())
-			}
+	entries, err := os.ReadDir(baseTemplateDir)
+	if err != nil {
+		return nil, err
+	}
+	var total int64
+	count := 0
+	for _, e := range entries {
+		if !e.Type().IsRegular() {
+			continue
 		}
+		if count >= maxTemplateCount {
+			return nil, errors.New("模板数量超过上限")
+		}
+		n, err := add(filepath.Join(baseTemplateDir, e.Name()), "template/"+e.Name(), min(maxTemplateTotal-total, maxTemplateEntry))
+		if err != nil {
+			return nil, err
+		}
+		total += n
+		count++
 	}
 	if err := tw.Close(); err != nil {
 		return nil, err
 	}
 	if err := gz.Close(); err != nil {
 		return nil, err
+	}
+	if buf.Len() > maxFullArchive {
+		return nil, errors.New("压缩后备份文件超过上限")
 	}
 	return buf.Bytes(), nil
 }
@@ -101,132 +184,164 @@ func restoreFullBackupFromArchive(archiveBytes []byte) (int, error) {
 	}
 	defer gz.Close()
 
-	tr := tar.NewReader(gz)
+	// Limit expanded bytes including padding and unrecognized tar entries.
+	budget := &io.LimitedReader{R: gz, N: maxFullArchive + maxTemplateTotal + (8 << 20) + 1}
+	tr := tar.NewReader(budget)
 	var extractedDB string
 	extractedTemplates := map[string][]byte{}
-
+	var templateTotal int64
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return 0, fmt.Errorf("读取压缩包失败: %w", err)
+			return 0, errors.New("读取压缩包失败")
 		}
 		if hdr.Typeflag != tar.TypeReg {
 			continue
 		}
-		clean := path.Clean(strings.TrimPrefix(hdr.Name, "./"))
-		if strings.Contains(clean, "..") {
-			continue
-		}
+		name := strings.TrimPrefix(hdr.Name, "./")
 		switch {
-		case clean == "db/ppeelink.db":
+		case name == "db/ppeelink.db":
+			if extractedDB != "" || hdr.Size > maxFullArchive {
+				return 0, errors.New("数据库条目重复或过大")
+			}
 			dst := filepath.Join(tmpDir, "ppeelink.db")
-			f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+			f, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 			if err != nil {
 				return 0, err
 			}
-			if _, err := io.Copy(f, io.LimitReader(tr, 256<<20)); err != nil {
-				_ = f.Close()
+			_, copyErr := io.CopyN(f, tr, hdr.Size)
+			closeErr := f.Close()
+			if copyErr != nil || closeErr != nil {
+				return 0, errors.New("写入临时数据库失败")
+			}
+			extractedDB = dst
+		case strings.HasPrefix(name, "template/"):
+			base := strings.TrimPrefix(name, "template/")
+			if _, err := safeFilePath(base); err != nil || path.Base(base) != base {
+				return 0, errors.New("无效的模板名")
+			}
+			if _, duplicate := extractedTemplates[base]; duplicate || len(extractedTemplates) >= maxTemplateCount || hdr.Size > maxTemplateEntry || templateTotal+hdr.Size > maxTemplateTotal {
+				return 0, errors.New("模板重复或超过大小/数量上限")
+			}
+			data, err := io.ReadAll(tr)
+			if err != nil {
 				return 0, err
 			}
-			_ = f.Close()
-			extractedDB = dst
-		case strings.HasPrefix(clean, "template/"):
-			name := filepath.Base(strings.TrimPrefix(clean, "template/"))
-			if name == "" || name == "." || name == ".." {
-				continue
-			}
-			data, err := io.ReadAll(io.LimitReader(tr, 16<<20))
-			if err == nil {
-				extractedTemplates[name] = data
-			}
+			extractedTemplates[base] = data
+			templateTotal += hdr.Size
 		}
 	}
-
+	if _, err := io.Copy(io.Discard, budget); err != nil || budget.N == 0 {
+		return 0, errors.New("压缩文件损坏或超过解压上限")
+	}
 	if extractedDB == "" {
 		return 0, errors.New("备份包中未找到 db/ppeelink.db")
 	}
-
-	// 校验 SQLite 完整性
-	checkDB, err := gorm.Open(sqlite.Open(extractedDB), &gorm.Config{})
-	if err != nil {
-		return 0, fmt.Errorf("SQLite 校验失败: %w", err)
-	}
-	var integrity string
-	_ = checkDB.Raw("PRAGMA integrity_check").Scan(&integrity).Error
-	if sqlDB, cerr := checkDB.DB(); cerr == nil {
-		_ = sqlDB.Close()
-	}
-	if strings.ToLower(strings.TrimSpace(integrity)) != "ok" {
-		return 0, fmt.Errorf("备份数据库完整性校验失败: %s", integrity)
-	}
-
-	// 恢复前留存当前数据库安全快照
-	if err := os.MkdirAll("./db", 0755); err != nil {
+	if err := prepareSnapshotDB(extractedDB); err != nil {
 		return 0, err
 	}
-	safetyBak := filepath.Join("./db", "ppeelink.db.pre-restore-"+time.Now().Format("20060102-150405")+".bak")
-	if models.DB != nil {
-		_ = models.DB.Exec("VACUUM INTO ?", safetyBak).Error
+	if err := os.MkdirAll("./db", 0700); err != nil {
+		return 0, err
 	}
-
-	// 恢复模板文件
-	restoredTemplates := 0
-	for name, content := range extractedTemplates {
-		if dstPath, err := safeFilePath(name); err == nil {
-			if err := atomicWrite(dstPath, string(content)); err == nil {
-				restoredTemplates++
-			}
+	safetyBak := filepath.Join("./db", "ppeelink.db.pre-restore-"+time.Now().UTC().Format("20060102-150405.000000000")+".bak")
+	// Reserve the file privately before SQLite writes any sensitive content.
+	bak, err := os.OpenFile(safetyBak, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return 0, err
+	}
+	if err := bak.Close(); err != nil {
+		return 0, err
+	}
+	if err := models.DB.Exec("VACUUM INTO ?", safetyBak).Error; err != nil {
+		return 0, errors.New("恢复前安全副本创建失败，未覆盖当前数据库")
+	}
+	// Stage in the target directory; never overwrite a predictable temporary name.
+	src, err := os.Open(extractedDB)
+	if err != nil {
+		return 0, err
+	}
+	defer src.Close()
+	next, err := os.CreateTemp("./db", ".ppeelink-restoring-")
+	if err != nil {
+		return 0, err
+	}
+	defer os.Remove(next.Name())
+	_, copyErr := io.Copy(next, src)
+	syncErr := next.Sync()
+	closeErr := next.Close()
+	if copyErr != nil || syncErr != nil || closeErr != nil {
+		return 0, errors.New("写入恢复文件失败")
+	}
+	models.CloseSqlite()
+	// A lingering WAL/SHM may belong to a writer in another process. Never
+	// discard it or attach it to the replacement database.
+	for _, sidecar := range []string{"./db/ppeelink.db-wal", "./db/ppeelink.db-shm", "./db/ppeelink.db-journal"} {
+		if _, err := os.Stat(sidecar); !errors.Is(err, os.ErrNotExist) {
+			_ = models.ReopenSqlite()
+			return 0, errors.New("数据库仍有日志或活动连接，未替换；请在维护窗口重试")
 		}
 	}
-
-	// 替换 SQLite 主文件并重新打开连接池
-	models.CloseSqlite()
-	_ = os.Remove("./db/ppeelink.db-wal")
-	_ = os.Remove("./db/ppeelink.db-shm")
-	in, err := os.ReadFile(extractedDB)
-	if err != nil {
-		_ = models.ReopenSqlite()
-		return 0, err
-	}
-	tmpTarget := "./db/ppeelink.db.restoring"
-	if err := os.WriteFile(tmpTarget, in, 0600); err != nil {
-		_ = models.ReopenSqlite()
-		return 0, err
-	}
-	if err := os.Rename(tmpTarget, "./db/ppeelink.db"); err != nil {
+	if err := os.Rename(next.Name(), "./db/ppeelink.db"); err != nil {
 		_ = models.ReopenSqlite()
 		return 0, err
 	}
 	if err := models.ReopenSqlite(); err != nil {
 		return 0, fmt.Errorf("恢复后重连数据库失败: %w", err)
 	}
+
+	// 恢复模板文件
+	restoredTemplates := 0
+	for name, content := range extractedTemplates {
+		dstPath, err := safeFilePath(name)
+		if err != nil || atomicWrite(dstPath, string(content)) != nil {
+			return restoredTemplates, errors.New("数据库已恢复，但模板写入未全部完成；请检查模板目录后重试")
+		}
+		restoredTemplates++
+	}
+
 	return restoredTemplates, nil
 }
 
-// ConfigBackupFullRestore 从本机上传的 .tar.gz 完整快照恢复整机数据库与模板。
+// ConfigBackupFullRestore accepts local .tar.gz or encrypted .tar.gz.enc snapshots.
 // POST /api/v1/ops/backup/full/restore
 func ConfigBackupFullRestore(c *gin.Context) {
 	var raw []byte
+	var filename string
 	var err error
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxFullArchive+(1<<20))
 	if fh, ferr := c.FormFile("file"); ferr == nil && fh != nil {
+		filename = fh.Filename
 		f, oerr := fh.Open()
 		if oerr != nil {
 			c.JSON(400, gin.H{"code": "40000", "msg": "读取上传文件失败"})
 			return
 		}
 		defer f.Close()
-		raw, err = io.ReadAll(io.LimitReader(f, 256<<20))
+		raw, err = readWebDAVBounded(f, maxFullArchive+1024)
 	} else {
-		raw, err = io.ReadAll(io.LimitReader(c.Request.Body, 256<<20))
+		raw, err = readWebDAVBounded(c.Request.Body, maxFullArchive+1024)
 	}
 	if err != nil || len(raw) == 0 {
-		c.JSON(400, gin.H{"code": "40000", "msg": "请上传有效的 .tar.gz 完整备份文件"})
+		c.JSON(400, gin.H{"code": "40000", "msg": "请上传有效且未超限的 .tar.gz 或 .tar.gz.enc 完整备份"})
 		return
 	}
 
+	isEncrypted := strings.HasSuffix(strings.ToLower(filename), ".enc") || bytes.HasPrefix(raw, []byte(backupcrypto.ArchiveHeader))
+	if isEncrypted {
+		key, kerr := backupcrypto.LoadKey()
+		if kerr != nil {
+			c.JSON(400, gin.H{"code": "40000", "msg": kerr.Error()})
+			return
+		}
+		raw, err = key.OpenArchive(raw)
+		if err != nil {
+			c.JSON(400, gin.H{"code": "40000", "msg": err.Error()})
+			return
+		}
+	}
 	tplCount, err := restoreFullBackupFromArchive(raw)
 	if err != nil {
 		c.JSON(400, gin.H{"code": "40000", "msg": err.Error()})
@@ -255,26 +370,47 @@ type WebDAVRemoteFile struct {
 	LastModified string `json:"lastModified"`
 }
 
-func newWebDAVClient(cfg *models.WebDAVBackupSetting) (*webdavClient, error) {
-	rawURL := strings.TrimSpace(cfg.URL)
-	if rawURL == "" {
-		return nil, errors.New("请填写 WebDAV 服务器地址")
+// A saved login belongs to its endpoint; a target change requires a new password.
+func canonicalDAVURL(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u == nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
+		return "", errors.New("WebDAV 地址须为 HTTP(S)，不可嵌入账号、密码、查询串或片段")
 	}
-	u, err := url.Parse(rawURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, errors.New("WebDAV 地址格式无效（需以 https:// 或 http:// 开头）")
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
+func newWebDAVClient(cfg *models.WebDAVBackupSetting) (*webdavClient, error) {
+	if _, err := backupcrypto.LoadKey(); err != nil {
+		return nil, err
+	}
+	login, err := cfg.Login()
+	if err != nil {
+		return nil, err
+	}
+	return webDAVClientFor(cfg, login)
+}
+
+func webDAVClientFor(cfg *models.WebDAVBackupSetting, login models.WebDAVLogin) (*webdavClient, error) {
+	endpoint, err := canonicalDAVURL(cfg.URL)
+	if err != nil {
+		return nil, err
+	}
+	u, _ := url.Parse(endpoint)
+	ip := net.ParseIP(u.Hostname())
+	if u.Scheme != "https" && login != (models.WebDAVLogin{}) && (ip == nil || !ip.IsLoopback()) {
+		return nil, errors.New("使用 WebDAV 凭据需 HTTPS（本机回环地址除外）")
 	}
 	dir := strings.Trim(strings.TrimSpace(cfg.RemoteDir), "/")
 	if dir == "" {
 		dir = "ppeelink-backups"
 	}
-	return &webdavClient{
-		baseURL:  strings.TrimRight(rawURL, "/"),
-		username: strings.TrimSpace(cfg.Username),
-		password: cfg.Password,
-		dir:      dir,
-		http:     &http.Client{Timeout: 45 * time.Second},
-	}, nil
+	for _, part := range strings.Split(dir, "/") {
+		if part == "." || part == ".." {
+			return nil, errors.New("WebDAV 目录不允许 . 或 ..")
+		}
+	}
+	return &webdavClient{baseURL: endpoint, username: login.Username, password: login.Password, dir: dir,
+		http: &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
 func (w *webdavClient) do(method, fullURL string, body io.Reader, headers map[string]string) (*http.Response, error) {
@@ -319,11 +455,11 @@ func (w *webdavClient) ensureDir() error {
 		}
 		_, _ = io.Copy(io.Discard, resp.Body)
 		_ = resp.Body.Close()
-		// 201 Created, 405 Method Not Allowed (already exists), 301/302/200 OK
+		// 201 Created; 405 Method Not Allowed when the directory already exists.
 		if resp.StatusCode == 401 || resp.StatusCode == 403 {
 			return fmt.Errorf("WebDAV 鉴权失败 (HTTP %d)，坚果云请使用「应用密码」", resp.StatusCode)
 		}
-		if resp.StatusCode >= 400 && resp.StatusCode != 405 && resp.StatusCode != 409 {
+		if (resp.StatusCode < 200 || resp.StatusCode >= 300) && resp.StatusCode != 405 {
 			return fmt.Errorf("创建远端目录失败 (HTTP %d)", resp.StatusCode)
 		}
 	}
@@ -347,12 +483,16 @@ func (w *webdavClient) testConnection() error {
 }
 
 func (w *webdavClient) upload(filename string, data []byte) error {
+	if !isEncryptedName(filename) || !bytes.HasPrefix(data, []byte(backupcrypto.ArchiveHeader)) {
+		return errors.New("拒绝上传非加密备份")
+	}
 	if err := w.ensureDir(); err != nil {
 		return err
 	}
 	target := w.dirURL() + url.PathEscape(filename)
 	resp, err := w.do(http.MethodPut, target, bytes.NewReader(data), map[string]string{
-		"Content-Type": "application/gzip",
+		"Content-Type":  "application/octet-stream",
+		"If-None-Match": "*",
 	})
 	if err != nil {
 		return err
@@ -375,7 +515,7 @@ func (w *webdavClient) download(filename string) ([]byte, error) {
 	if resp.StatusCode != 200 {
 		return nil, fmt.Errorf("下载远端备份失败 (HTTP %d)", resp.StatusCode)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 256<<20))
+	return readWebDAVBounded(resp.Body, maxFullArchive+1024)
 }
 
 func (w *webdavClient) deleteFile(filename string) error {
@@ -387,6 +527,14 @@ func (w *webdavClient) deleteFile(filename string) error {
 	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
 	return nil
+}
+
+// Only our own timestamped archives are managed. Older plaintext copies are
+// listed for explicit recovery but never considered deletion candidates.
+var managedBackupName = regexp.MustCompile(`^ppeelink-backup-[0-9]{8}-[0-9]{6}([.][0-9]{9})?[.]tar[.]gz([.]enc)?$`)
+
+func isEncryptedName(name string) bool {
+	return managedBackupName.MatchString(name) && strings.HasSuffix(name, encryptedSuffix)
 }
 
 type davMultistatus struct {
@@ -428,7 +576,7 @@ func (w *webdavClient) listBackups() ([]WebDAVRemoteFile, error) {
 			decoded = r.Href
 		}
 		name := path.Base(strings.TrimRight(decoded, "/"))
-		if !strings.HasSuffix(strings.ToLower(name), ".tar.gz") {
+		if !managedBackupName.MatchString(name) {
 			continue
 		}
 		item := WebDAVRemoteFile{Name: name}
@@ -449,6 +597,14 @@ func (w *webdavClient) listBackups() ([]WebDAVRemoteFile, error) {
 }
 
 func runWebDAVBackupWithConfig(cfg *models.WebDAVBackupSetting) (string, int, error) {
+	if !webDAVBackupMu.TryLock() {
+		return "", 0, errors.New("已有云备份正在进行，请稍后重试")
+	}
+	defer webDAVBackupMu.Unlock()
+	key, err := backupcrypto.LoadKey()
+	if err != nil {
+		return "", 0, err
+	}
 	client, err := newWebDAVClient(cfg)
 	if err != nil {
 		return "", 0, err
@@ -457,7 +613,11 @@ func runWebDAVBackupWithConfig(cfg *models.WebDAVBackupSetting) (string, int, er
 	if err != nil {
 		return "", 0, err
 	}
-	filename := "ppeelink-backup-" + time.Now().Format("20060102-150405") + ".tar.gz"
+	archive, err = key.SealArchive(archive)
+	if err != nil {
+		return "", 0, err
+	}
+	filename := "ppeelink-backup-" + time.Now().UTC().Format("20060102-150405.000000000") + encryptedSuffix
 	if err := client.upload(filename, archive); err != nil {
 		now := time.Now()
 		_ = models.DB.Model(cfg).Updates(map[string]any{
@@ -470,9 +630,26 @@ func runWebDAVBackupWithConfig(cfg *models.WebDAVBackupSetting) (string, int, er
 
 	// 自动按保留份数清理旧云端备份
 	if cfg.KeepCount > 0 {
-		if list, lerr := client.listBackups(); lerr == nil && len(list) > cfg.KeepCount {
-			for _, old := range list[cfg.KeepCount:] {
-				_ = client.deleteFile(old.Name)
+		if list, lerr := client.listBackups(); lerr == nil {
+			seen := map[string]bool{}
+			// Do not prune on an inconsistent listing or lose the just-written
+			// file when remote names reflect a different clock.
+			for _, f := range list {
+				seen[f.Name] = true
+			}
+			if seen[filename] {
+				kept := 1
+				for _, f := range list {
+					if !isEncryptedName(f.Name) || f.Name == filename || !seen[f.Name] {
+						continue
+					}
+					delete(seen, f.Name)
+					if kept < cfg.KeepCount {
+						kept++
+						continue
+					}
+					_ = client.deleteFile(f.Name)
+				}
 			}
 		}
 	}
@@ -531,19 +708,36 @@ func WebDAVBackupGetConfig(c *gin.Context) {
 		c.JSON(500, gin.H{"code": "50000", "msg": "读取 WebDAV 配置失败"})
 		return
 	}
+	login, unlockErr := cfg.Login()
+	_, keyErr := backupcrypto.LoadKey()
+	keyMessage := ""
+	if keyErr != nil {
+		keyMessage = keyErr.Error()
+	}
+	if unlockErr != nil {
+		keyMessage = unlockErr.Error()
+	}
+	displayURL := cfg.URL
+	displayError := cfg.LastError
+	if _, err := canonicalDAVURL(displayURL); err != nil {
+		displayURL = ""
+		displayError = ""
+		keyMessage = "旧 WebDAV 地址含敏感信息或格式无效；请修订地址和凭据"
+	}
 	c.JSON(200, gin.H{
 		"code": "00000",
 		"data": gin.H{
 			"enabled":      cfg.Enabled,
 			"preset":       cfg.Preset,
-			"url":          cfg.URL,
-			"username":     cfg.Username,
-			"hasPassword":  cfg.Password != "",
+			"url":          displayURL,
+			"username":     login.Username,
+			"keyError":     keyMessage,
+			"hasPassword":  login.Password != "" || (unlockErr != nil && (cfg.Password != "" || cfg.CredentialCipher != "")),
 			"remoteDir":    cfg.RemoteDir,
 			"schedule":     cfg.Schedule,
 			"keepCount":    cfg.KeepCount,
 			"lastStatus":   cfg.LastStatus,
-			"lastError":    cfg.LastError,
+			"lastError":    displayError,
 			"lastFile":     cfg.LastFile,
 			"lastBackupAt": cfg.LastBackupAt,
 		},
@@ -570,6 +764,43 @@ func WebDAVBackupSaveConfig(c *gin.Context) {
 		c.JSON(500, gin.H{"code": "50000", "msg": "读取配置失败"})
 		return
 	}
+	key, err := backupcrypto.LoadKey()
+	if err != nil {
+		c.JSON(400, gin.H{"code": "40000", "msg": err.Error()})
+		return
+	}
+	endpoint, err := canonicalDAVURL(req.URL)
+	if err != nil {
+		c.JSON(400, gin.H{"code": "40000", "msg": err.Error()})
+		return
+	}
+	login, err := cfg.Login()
+	if err != nil {
+		c.JSON(400, gin.H{"code": "40000", "msg": err.Error()})
+		return
+	}
+	newUser := strings.TrimSpace(req.Username)
+	oldEndpoint, _ := canonicalDAVURL(cfg.URL)
+	if req.Password == "" && login.Password != "" && (endpoint != oldEndpoint || newUser != login.Username) {
+		c.JSON(400, gin.H{"code": "40000", "msg": "修改 WebDAV 地址或账号时请重新输入应用密码"})
+		return
+	}
+	login.Username = newUser
+	if req.Password != "" {
+		login.Password = req.Password
+	}
+	validate := *cfg
+	validate.URL = endpoint
+	validate.RemoteDir = req.RemoteDir
+	if _, err := webDAVClientFor(&validate, login); err != nil {
+		c.JSON(400, gin.H{"code": "40000", "msg": err.Error()})
+		return
+	}
+	protected, err := login.Encrypt(key)
+	if err != nil {
+		c.JSON(500, gin.H{"code": "50000", "msg": "无法保护 WebDAV 凭据"})
+		return
+	}
 	if req.KeepCount <= 0 {
 		req.KeepCount = 7
 	}
@@ -585,16 +816,15 @@ func WebDAVBackupSaveConfig(c *gin.Context) {
 		req.RemoteDir = "ppeelink-backups"
 	}
 	updates := map[string]any{
-		"enabled":    req.Enabled,
-		"preset":     strings.TrimSpace(req.Preset),
-		"url":        strings.TrimSpace(req.URL),
-		"username":   strings.TrimSpace(req.Username),
-		"remote_dir": strings.Trim(strings.TrimSpace(req.RemoteDir), "/"),
-		"schedule":   req.Schedule,
-		"keep_count": req.KeepCount,
-	}
-	if req.Password != "" {
-		updates["password"] = req.Password
+		"enabled":           req.Enabled,
+		"preset":            strings.TrimSpace(req.Preset),
+		"url":               endpoint,
+		"username":          "",
+		"password":          "",
+		"credential_cipher": protected,
+		"remote_dir":        strings.Trim(strings.TrimSpace(req.RemoteDir), "/"),
+		"schedule":          req.Schedule,
+		"keep_count":        req.KeepCount,
 	}
 	if err := models.DB.Model(cfg).Updates(updates).Error; err != nil {
 		c.JSON(500, gin.H{"code": "50000", "msg": "保存失败"})
@@ -610,26 +840,44 @@ func WebDAVBackupTest(c *gin.Context) {
 		Password  string `json:"password"`
 		RemoteDir string `json:"remoteDir"`
 	}
-	_ = c.ShouldBindJSON(&req)
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(400, gin.H{"code": "40000", "msg": "参数无效"})
+		return
+	}
+	if _, err := backupcrypto.LoadKey(); err != nil {
+		c.JSON(400, gin.H{"code": "40000", "msg": err.Error()})
+		return
+	}
 	cfg, err := models.GetOrCreateWebDAVBackupSetting()
 	if err != nil {
 		c.JSON(500, gin.H{"code": "50000", "msg": "读取配置失败"})
 		return
 	}
-	testCfg := *cfg
-	if strings.TrimSpace(req.URL) != "" {
-		testCfg.URL = strings.TrimSpace(req.URL)
+	login, err := cfg.Login()
+	if err != nil {
+		c.JSON(400, gin.H{"code": "40000", "msg": err.Error()})
+		return
 	}
-	if strings.TrimSpace(req.Username) != "" {
-		testCfg.Username = strings.TrimSpace(req.Username)
+	testCfg := *cfg
+	if req.URL != "" {
+		testCfg.URL = req.URL
+	}
+	if req.RemoteDir != "" {
+		testCfg.RemoteDir = req.RemoteDir
+	}
+	endpoint, _ := canonicalDAVURL(testCfg.URL)
+	oldEndpoint, _ := canonicalDAVURL(cfg.URL)
+	if req.Password == "" && login.Password != "" && (endpoint != oldEndpoint || (req.Username != "" && strings.TrimSpace(req.Username) != login.Username)) {
+		c.JSON(400, gin.H{"code": "40000", "msg": "修改 WebDAV 地址或账号时请重新输入应用密码"})
+		return
+	}
+	if req.Username != "" {
+		login.Username = strings.TrimSpace(req.Username)
 	}
 	if req.Password != "" {
-		testCfg.Password = req.Password
+		login.Password = req.Password
 	}
-	if strings.TrimSpace(req.RemoteDir) != "" {
-		testCfg.RemoteDir = strings.TrimSpace(req.RemoteDir)
-	}
-	client, err := newWebDAVClient(&testCfg)
+	client, err := webDAVClientFor(&testCfg, login)
 	if err != nil {
 		c.JSON(400, gin.H{"code": "40000", "msg": err.Error()})
 		return
@@ -684,16 +932,31 @@ func WebDAVBackupList(c *gin.Context) {
 
 func WebDAVBackupRestore(c *gin.Context) {
 	var req struct {
-		File string `json:"file"`
+		File                 string `json:"file"`
+		AllowLegacyPlaintext bool   `json:"allowLegacyPlaintext"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.File) == "" {
 		c.JSON(400, gin.H{"code": "40000", "msg": "请选择要恢复的云端备份文件"})
 		return
 	}
-	filename := path.Base(strings.TrimSpace(req.File))
-	if !strings.HasSuffix(strings.ToLower(filename), ".tar.gz") {
+	filename := strings.TrimSpace(req.File)
+	if !managedBackupName.MatchString(filename) {
 		c.JSON(400, gin.H{"code": "40000", "msg": "文件名无效"})
 		return
+	}
+	encrypted := isEncryptedName(filename)
+	if !encrypted && !req.AllowLegacyPlaintext {
+		c.JSON(400, gin.H{"code": "40000", "msg": "旧快照没有加密认证，只可在确认来源可信后显式恢复"})
+		return
+	}
+	var key backupcrypto.Key
+	if encrypted {
+		var err error
+		key, err = backupcrypto.LoadKey()
+		if err != nil {
+			c.JSON(400, gin.H{"code": "40000", "msg": err.Error()})
+			return
+		}
 	}
 	cfg, err := models.GetOrCreateWebDAVBackupSetting()
 	if err != nil {
@@ -709,6 +972,13 @@ func WebDAVBackupRestore(c *gin.Context) {
 	if err != nil {
 		c.JSON(400, gin.H{"code": "40000", "msg": err.Error()})
 		return
+	}
+	if encrypted {
+		archive, err = key.OpenArchive(archive)
+		if err != nil {
+			c.JSON(400, gin.H{"code": "40000", "msg": err.Error()})
+			return
+		}
 	}
 	tplCount, err := restoreFullBackupFromArchive(archive)
 	if err != nil {

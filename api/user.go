@@ -7,6 +7,7 @@ import (
 	"ppeelink/models"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 func currentUser(c *gin.Context) (*models.User, bool) {
@@ -29,8 +30,8 @@ func roleCode(user *models.User) string {
 // validatePassword 新密码至少 8 位，且不能是默认密码或与用户名相同。
 func validatePassword(password, username string) string {
 	switch {
-	case len(password) < 8:
-		return "密码至少 8 位"
+	case len(password) < 8 || len(password) > 72:
+		return "密码须为 8–72 字节"
 	case password == models.DefaultPassword:
 		return "不能使用默认密码"
 	case strings.EqualFold(password, username):
@@ -74,6 +75,10 @@ func UserSet(c *gin.Context) {
 	user, ok := currentUser(c)
 	if !ok {
 		c.JSON(401, gin.H{"code": 401, "msg": "账户不存在"})
+		return
+	}
+	if user.MatchesPassword(newPassword) {
+		c.JSON(400, gin.H{"code": "00002", "msg": "请设置不同于当前密码的新密码"})
 		return
 	}
 	if newUsername != user.Username {
@@ -175,8 +180,12 @@ func UserCreate(c *gin.Context) {
 		return
 	}
 	req.Username = strings.TrimSpace(req.Username)
-	if req.Username == "" || len(req.Password) < 8 {
-		c.JSON(400, gin.H{"code": "40000", "msg": "用户名不能为空，初始密码至少 8 位"})
+	if req.Username == "" {
+		c.JSON(400, gin.H{"code": "40000", "msg": "用户名不能为空"})
+		return
+	}
+	if message := validatePassword(req.Password, req.Username); message != "" {
+		c.JSON(400, gin.H{"code": "40000", "msg": message})
 		return
 	}
 	var count int64
@@ -232,8 +241,8 @@ func UserEdit(c *gin.Context) {
 		"disabled": req.Disabled,
 	}
 	if req.Password != "" {
-		if len(req.Password) < 8 {
-			c.JSON(400, gin.H{"code": "40000", "msg": "重置密码至少 8 位"})
+		if msg := validatePassword(req.Password, user.Username); msg != "" {
+			c.JSON(400, gin.H{"code": "40000", "msg": msg})
 			return
 		}
 		hashed, err := models.HashPassword(req.Password)
@@ -243,6 +252,9 @@ func UserEdit(c *gin.Context) {
 		}
 		updates["password"] = hashed
 		updates["must_change_password"] = true
+	}
+	if req.Password != "" || role != user.Role || req.Disabled != user.Disabled {
+		updates["auth_epoch"] = gorm.Expr("auth_epoch + 1")
 	}
 	if err := models.DB.Model(&user).Updates(updates).Error; err != nil {
 		c.JSON(500, gin.H{"code": "50000", "msg": "保存失败"})

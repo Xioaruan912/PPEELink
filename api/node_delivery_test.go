@@ -2,6 +2,7 @@ package api
 
 import (
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 	"ppeelink/node"
 	"strings"
 	"testing"
@@ -84,7 +85,9 @@ func TestDisabledNodeDoesNotLeakThroughTemporaryOrOldFallbackSubscription(t *tes
 	sub.Config = "{}"
 	models.DB.Model(&sub).Update("config", sub.Config)
 	oldBody := []byte(node.Base64Encode(nodes[0].Link + "\n" + nodes[1].Link))
-	rememberGoodArtifact(sub.ID, "v2ray", oldBody, "")
+	if err := models.DB.Transaction(func(tx *gorm.DB) error { return saveArtifact(tx, sub.ID, "v2ray", 0, oldBody, preparedOutput{}) }); err != nil {
+		t.Fatal(err)
+	}
 	if res := jsonRequest(t, NodeDelivery, map[string]any{"id": nodes[0].ID, "enabled": false}, nil); res.Code != 200 {
 		t.Fatal(res.Body.String())
 	}
@@ -100,7 +103,9 @@ func TestDisabledNodeDoesNotLeakThroughTemporaryOrOldFallbackSubscription(t *tes
 	}
 	// Recreate a stale cache and fail generation: it must not bypass the switch.
 	models.DB.Where("subscription_id = ?", sub.ID).Delete(&models.SubscriptionArtifactPointer{})
-	rememberGoodArtifact(sub.ID, "v2ray", oldBody, "")
+	if err := models.DB.Transaction(func(tx *gorm.DB) error { return saveArtifact(tx, sub.ID, "v2ray", 0, oldBody, preparedOutput{}) }); err != nil {
+		t.Fatal(err)
+	}
 	sub.Name = "missing-subscription"
 	res = jsonRequest(t, func(c *gin.Context) { serveSubscriptionClient(c, sub, "v2ray") }, nil, nil)
 	if res.Code != 502 || res.Header().Get("X-SubLinkX-Artifact") != "" {

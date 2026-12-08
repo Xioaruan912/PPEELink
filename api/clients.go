@@ -1,9 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"net/url"
 	"ppeelink/models"
@@ -18,10 +18,16 @@ import (
 // expandNodeLink 将一个存储的节点链接展开为一到多个分享链接。
 // 支持逗号分隔的多链接、远程订阅/转换地址（base64/明文链接列表或 Clash YAML）以及普通链接。
 func expandNodeLink(link string) []string {
+	out, _ := expandNodeLinkFor(context.Background(), "", link)
+	return out
+}
+func expandNodeLinkFor(ctx context.Context, scope, link string) ([]string, error) {
 	link = strings.TrimSpace(link)
 	switch {
 	case link == "":
-		return nil
+		return nil, nil
+	case strings.HasPrefix(link, "http://") || strings.HasPrefix(link, "https://"):
+		return fetchAndExpandRemote(ctx, scope, link)
 	case strings.Contains(link, ","):
 		parts := strings.Split(link, ",")
 		out := make([]string, 0, len(parts))
@@ -30,47 +36,49 @@ func expandNodeLink(link string) []string {
 				out = append(out, p)
 			}
 		}
-		return out
-	case strings.HasPrefix(link, "http://") || strings.HasPrefix(link, "https://"):
-		return fetchAndExpandRemote(link)
+		return out, nil
 	default:
-		return []string{link}
+		return []string{link}, nil
 	}
 }
 
-func fetchAndExpandRemote(rawURL string) []string {
-	client := utils.SafeHTTPClient(20 * time.Second)
-	resp, err := client.Get(rawURL)
-	if err != nil {
-		log.Printf("[Subscription] 拉取转换源失败: %v", err)
-		return nil
+func fetchAndExpandRemote(ctx context.Context, scope, rawURL string) ([]string, error) {
+	if scope != "" {
+		scope = "links:" + scope
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	body, err := utils.FetchSubscriptionSource(ctx, scope, rawURL)
+	if err != nil {
+		return nil, err
+	}
 	if node.IsClashConfig(body) {
 		clashNodes, err := node.ParseClashToNodes(body)
-		if err != nil {
-			log.Printf("[Subscription] 解析 Clash 转换源失败: %v", err)
-			return nil
+		if err != nil || len(clashNodes) > 10000 {
+			return nil, fmt.Errorf("解析上游节点失败")
 		}
 		out := make([]string, 0, len(clashNodes))
 		for _, cn := range clashNodes {
 			out = append(out, cn.Link)
 		}
-		return out
+		return out, nil
 	}
 	decoded := node.Base64Decode(string(body))
 	if strings.TrimSpace(decoded) == "" {
 		decoded = string(body)
 	}
+	if strings.Count(decoded, "\n")+strings.Count(decoded, "\r") > 20000 {
+		return nil, fmt.Errorf("上游节点数量过多")
+	}
 	lines := strings.FieldsFunc(decoded, func(r rune) bool { return r == '\n' || r == '\r' })
 	out := make([]string, 0, len(lines))
 	for _, l := range lines {
 		if l = strings.TrimSpace(l); l != "" {
+			if !strings.Contains(l, "://") || len(out) >= 10000 {
+				return nil, fmt.Errorf("上游节点列表无效或过大")
+			}
 			out = append(out, l)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // collectNodeInputs 展开订阅节点的链接，并带上每个节点的构建覆盖属性。
@@ -178,6 +186,7 @@ func GetClient(c *gin.Context) {
 	if client == "" {
 		client = clientFromUserAgent(c.Request.UserAgent())
 	}
+	defer observeSubscriptionImport(c, sub.ID, client)()
 	serveSubscriptionClient(c, *sub, client)
 }
 

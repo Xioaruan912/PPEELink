@@ -31,6 +31,10 @@ type deliveryBlock struct {
 
 // undeliverableNodes 计算此刻所有暂不下发的节点。同一节点有多个原因时取最先命中的。
 func undeliverableNodes(now time.Time) map[int]deliveryBlock {
+	blocks, _ := undeliverableNodesTx(models.DB, now)
+	return blocks
+}
+func undeliverableNodesTx(tx *gorm.DB, now time.Time) (map[int]deliveryBlock, error) {
 	blocks := map[int]deliveryBlock{}
 	add := func(id int, b deliveryBlock) {
 		if _, ok := blocks[id]; !ok {
@@ -39,12 +43,16 @@ func undeliverableNodes(now time.Time) map[int]deliveryBlock {
 	}
 
 	var disabled []int
-	models.DB.Model(&models.Node{}).Where("delivery_disabled = ?", true).Pluck("id", &disabled)
+	if err := tx.Model(&models.Node{}).Where("delivery_disabled = ?", true).Pluck("id", &disabled).Error; err != nil {
+		return blocks, err
+	}
 	for _, id := range disabled {
 		add(id, deliveryBlock{Kind: blockDisabled, Reason: "已关闭订阅下发"})
 	}
 	var paused []models.Node
-	models.DB.Select("id", "paused_until", "pause_note").Where("paused_until > ?", now).Find(&paused)
+	if err := tx.Select("id", "paused_until", "pause_note").Where("paused_until > ?", now).Find(&paused).Error; err != nil {
+		return blocks, err
+	}
 	for _, n := range paused {
 		reason := "手动暂停"
 		if n.PauseNote != "" {
@@ -54,19 +62,28 @@ func undeliverableNodes(now time.Time) map[int]deliveryBlock {
 	}
 
 	var servers []models.ProxyServer
-	models.DB.Where("traffic_limit > 0").Find(&servers)
+	if err := tx.Where("traffic_limit > 0").Find(&servers).Error; err != nil {
+		return blocks, err
+	}
 	for _, s := range servers {
-		q := serverQuota(s, now)
+		q, err := serverQuotaTx(tx, s, now)
+		if err != nil {
+			return blocks, err
+		}
 		if !q.Over {
 			continue
 		}
 		until := q.ResetAt
-		for _, id := range serverNodeIDs(s) {
+		ids, err := serverNodeIDsTx(tx, s)
+		if err != nil {
+			return blocks, err
+		}
+		for _, id := range ids {
 			add(id, deliveryBlock{Kind: blockServer, Reason: "自建服务器本月流量已用完", Until: &until})
 		}
 	}
 
-	return blocks
+	return blocks, nil
 }
 
 // NodeDelivery controls subscription inclusion without hiding/stopping a node.
@@ -132,20 +149,28 @@ func NodeForceDeliver(c *gin.Context) {
 // serverNodeIDs 找出某台自建服务器当前生成的节点。单一「自建」分组里不能再用
 // 分组名区分服务器，因此用服务器入站对应的节点名 + 自动节点标记精确匹配。
 func serverNodeIDs(server models.ProxyServer) []int {
+	ids, _ := serverNodeIDsTx(models.DB, server)
+	return ids
+}
+func serverNodeIDsTx(tx *gorm.DB, server models.ProxyServer) ([]int, error) {
 	var inbounds []models.ProxyInbound
-	models.DB.Where("server_id = ?", server.ID).Find(&inbounds)
+	if err := tx.Where("server_id = ?", server.ID).Find(&inbounds).Error; err != nil {
+		return nil, err
+	}
 	names := make([]string, 0, len(inbounds))
 	for _, in := range inbounds {
 		names = append(names, inboundName(server, in))
 	}
 	if len(names) == 0 {
-		return nil
+		return nil, nil
 	}
 	var ids []int
-	models.DB.Model(&models.Node{}).
+	if err := tx.Model(&models.Node{}).
 		Where("name IN ? AND source = ?", names, selfHostedSource).
-		Pluck("id", &ids)
-	return ids
+		Pluck("id", &ids).Error; err != nil {
+		return nil, err
+	}
+	return ids, nil
 }
 
 // excludedNode 订阅预览里展示的暂不下发节点。

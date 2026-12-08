@@ -55,7 +55,7 @@
 | **极简 3 组智能分流与置顶规则** | 融合「Server Agent 原生检测」与「本机 Clash 链路实测」双源解锁矩阵（每 12 小时自动巡检），内置三端智能分流模板 **`clash-smart.yaml` / `loon-smart.conf` / `surge-smart.conf`**，精简为 **`日常使用` · `AI` · `自建服务`（自动锁定香港）** 3 个核心策略组；支持**订阅级自定义置顶分流规则**（`DOMAIN` / `IP-CIDR` 等全端同步），新建订阅默认开启 UDP，导入 iOS 客户端时自动跳过桌面进程规则。 |
 | **7 大规则源仓库** | 内置 `ShuntRules`、`ios_rule_script`、`Sukka Ruleset`、`MetaCubeX`、`Loyalsoldier`、`ACL4SSR`、`AdRules` 7 个主流规则源并支持自定义 GitHub 规则源管理，一键同步与检索数千条分类规则集。 |
 | **用户 Agent `v1.15`：UDP/NAT 与 Clash 联动** | 运行在用户本机（纯静默后台、无原生托盘）。区分「物理网卡直连」与「代理出口」双通道；支持**本机 Clash 多策略组切换、一键更新订阅 Provider**、流式逐行全节点真测速 + **双 STUN 端点 UDP 转发与 NAT 类型（Cone / Symmetric）检测** + 6 项解锁矩阵，以及 3 秒代理/DNS/TUN 一键网络体检。 |
-| **WebDAV 云端自动备份与整机恢复** | 系统设置「备份与恢复」支持 SQLite `VACUUM INTO` + 模板整机 `.tar.gz` 本机导出与校验恢复（恢复前自动留存安全副本），内置纯 Go WebDAV 客户端，适配**坚果云 / Alist / Nextcloud / 群晖**定时自动备份、保留份数清理与一键云端还原。 |
+| **WebDAV 云端自动备份与整机恢复** | 系统设置「备份与恢复」支持 SQLite `VACUUM INTO` + 模板整机 `.tar.gz` 本机导出与校验恢复（恢复前自动留存安全副本），内置纯 Go WebDAV 客户端，适配**坚果云 / Alist / Nextcloud / 群晖**定时上传已加密快照、按份数清理加密文件与云端还原。启用前需配置独立密钥；本机导出仍为未加密文件。[密钥配置、旧版迁移和恢复](docs/webdav-encrypted-backup.md)。 |
 | **Agent 车队集中管理与安全防护** | Server Agent 与 User Agent 均提供低密度多卡片管理抽屉：一键全量静默升级（严格版本号比较）、**面板域名 URL 预检迁移**、**主机与用户侧安全隐私权限策略**；VPS 侧支持入站扫描审计与 `iptables` 一键封禁，面板内置 JWT 登出吊销、登录防爆破与 SQLite WAL 调优。 |
 
 <br />
@@ -102,7 +102,7 @@ cd ..
 # 2. 编译面板（需开启 with_utls 与 with_quic）
 go build -tags "with_utls with_quic" -ldflags="-w -s" -o ppeelink .
 
-# 3. 启动（默认端口 8000，默认账号 admin / 123456，首次登录需改密）
+# 3. 启动（新装默认监听 127.0.0.1:8000；从私有终端读取 ./db/initial-admin-password）
 ./ppeelink
 ```
 
@@ -110,7 +110,7 @@ go build -tags "with_utls with_quic" -ldflags="-w -s" -o ppeelink .
 
 ```bash
 ./ppeelink run -port 8001
-./ppeelink setting -username admin -password 新密码
+./ppeelink setting -username admin -password-file /path/to/private-password-file
 ```
 
 ### 发布双端 Agent 产物

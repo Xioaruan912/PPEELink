@@ -87,7 +87,7 @@ const fileSizeLabel = computed(() => {
 
 const importMode = computed<"full" | "json">(() => {
   const name = importFile.value?.name.toLowerCase() || "";
-  return name.endsWith(".tar.gz") || name.endsWith(".tgz") ? "full" : "json";
+  return name.endsWith(".tar.gz.enc") || name.endsWith(".tar.gz") || name.endsWith(".tgz") ? "full" : "json";
 });
 
 // ---- 1b. WebDAV 云端自动备份 -------------------------------------------------
@@ -169,6 +169,7 @@ async function loadWebDAV() {
       webdavForm.username = data.username || "";
       webdavForm.password = "";
       webdavForm.hasPassword = Boolean(data.hasPassword);
+      webdavForm.keyError = data.keyError || "";
       webdavForm.remoteDir = data.remoteDir || "ppeelink-backups";
       webdavForm.schedule = data.schedule || "daily";
       webdavForm.keepCount = data.keepCount || 7;
@@ -264,9 +265,11 @@ async function fetchWebDAVList() {
 
 async function restoreFromWebDAV(file: WebDAVRemoteFile) {
   if (!online.value) return;
+  const legacy = !file.name.endsWith(".tar.gz.enc");
   try {
     await ElMessageBox.confirm(
-      `从云端恢复整机快照「${file.name}」？当前数据库会自动留存恢复前副本，完成后建议刷新页面。`,
+      (legacy ? "这是旧版明文快照，无法验证是否被更改。请仅在信任来源时恢复。" : "") +
+        `从云端恢复「${file.name}」将替换数据库并退出所有面板会话；恢复前会留存当前数据库副本。`,
       "从 WebDAV 恢复",
       { type: "warning", confirmButtonText: "确认恢复", cancelButtonText: "取消" }
     );
@@ -276,7 +279,7 @@ async function restoreFromWebDAV(file: WebDAVRemoteFile) {
   webdavBusy.value = "restore";
   restoringRemoteFile.value = file.name;
   try {
-    const res: any = await restoreWebDAVBackup(file.name);
+    const res: any = await restoreWebDAVBackup(file.name, legacy);
     ElMessage.success(res?.msg || "整机备份已恢复");
     await loadBackup(true);
   } catch (error: any) {
@@ -354,7 +357,7 @@ function acceptImportFile(file: File) {
   importFile.value = file;
   importError.value = "";
   const lower = file.name.toLowerCase();
-  if (lower.endsWith(".tar.gz") || lower.endsWith(".tgz")) {
+  if (lower.endsWith(".tar.gz.enc") || lower.endsWith(".tar.gz") || lower.endsWith(".tgz")) {
     return;
   }
   file
@@ -364,7 +367,7 @@ function acceptImportFile(file: File) {
     })
     .catch(() => {
       importFile.value = null;
-      importError.value = "请选择有效的 .tar.gz 整机快照或 .json 配置文件";
+      importError.value = "请选择 .tar.gz、.tar.gz.enc 整机快照或 .json 配置文件";
     });
 }
 
@@ -388,7 +391,7 @@ async function confirmImport() {
   try {
     await ElMessageBox.confirm(
       isFull
-        ? `从本机整机快照「${file.name}」恢复数据库与全部模板？恢复前会自动留存安全副本。`
+        ? `从本机整机快照「${file.name}」恢复数据库与全部模板？恢复前将留存当前数据库副本，恢复后所有人均须重新登录。`
         : `合并导入「${file.name}」？节点、成员与令牌不会被覆盖。`,
       isFull ? "恢复整机快照" : "导入配置",
       {
@@ -805,7 +808,7 @@ onBeforeUnmount(() => {
         <div class="action-list">
           <div class="action-row">
             <div class="action-copy">
-              <strong>整机快照备份</strong>
+              <strong>本机整机快照（未加密，含敏感数据）</strong>
               <span v-if="lastBackupAt" class="mono">
                 上次 {{ formatDateTime(lastBackupAt) }}
               </span>
@@ -848,7 +851,7 @@ onBeforeUnmount(() => {
           <input
             ref="importInput"
             type="file"
-            accept=".tar.gz,.tgz,.json,application/gzip,application/json"
+            accept=".enc,.tar.gz,.tgz,.json,application/gzip,application/json"
             class="sr-only"
             @change="onImportFile"
           />
@@ -857,7 +860,7 @@ onBeforeUnmount(() => {
               {{
                 importFile
                   ? importFile.name
-                  : "从本机恢复（.tar.gz 整机快照 / .json 配置）"
+                  : "从本机恢复（.tar.gz / .tar.gz.enc 整机快照，或 JSON 配置）"
               }}
             </strong>
             <span v-if="importFile" class="mono">
@@ -897,6 +900,8 @@ onBeforeUnmount(() => {
             <el-switch v-model="webdavForm.enabled" active-text="自动备份" />
           </div>
 
+          <p class="muted">新快照上传前加密；保留份数只清理加密快照，不删除旧明文快照。请单独保管服务器备份密钥。</p>
+          <p v-if="webdavForm.keyError" class="inline-error" role="alert">{{ webdavForm.keyError }}</p>
           <div class="preset-strip" role="group" aria-label="WebDAV 服务预设">
             <button
               v-for="p in webdavPresets"
@@ -1010,7 +1015,7 @@ onBeforeUnmount(() => {
               <div class="row-primary">
                 <strong class="mono">{{ rf.name }}</strong>
                 <span class="row-meta mono">
-                  {{ formatBytes(rf.size) }}
+                  {{ rf.name.endsWith(".tar.gz.enc") ? "加密" : "旧版明文" }} · {{ formatBytes(rf.size) }}
                   <template v-if="rf.lastModified"> · {{ rf.lastModified }}</template>
                 </span>
               </div>

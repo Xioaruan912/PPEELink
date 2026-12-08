@@ -132,14 +132,16 @@ function Select {
             Up
             ;;
         8)
-            read -p "请输入新的账号: " User
-            read -p "请输入新的密码: " Password
-            # 运行二进制文件并传递启动参数，放在后台运行
-            cd "$INSTALL_DIR"
-            ./ppeelink setting --username "$User" --password "$Password" &
-            pid=$!
-            wait $pid
-            systemctl restart ppeelink
+            read -r -p "请输入现有管理员账号: " User
+            read -r -s -p "请输入新密码（不会显示）: " Password
+            printf '\n'
+            if (cd "$INSTALL_DIR" &&
+                printf '%s\n' "$Password" | ./ppeelink setting --username "$User" --password-file -); then
+                echo "管理员密码已更新。"
+            else
+                echo "密码更新失败，原有账户未改动。"
+            fi
+            unset Password
             ;;
         0)
             exit 0

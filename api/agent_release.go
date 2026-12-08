@@ -1,15 +1,20 @@
 package api
 
 import (
+	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/gin-gonic/gin"
 	"ppeelink/agentversion"
@@ -32,6 +37,10 @@ func agentReleaseDirectory() string {
 	return filepath.Join("downloads", "agent")
 }
 func readAgentRelease() (agentReleaseManifest, error) {
+	return readAgentReleaseWithTrust(false)
+}
+
+func readAgentReleaseWithTrust(requireSignature bool) (agentReleaseManifest, error) {
 	var m agentReleaseManifest
 	f, e := os.Open(filepath.Join(agentReleaseDirectory(), "release.json"))
 	if e != nil {
@@ -45,6 +54,9 @@ func readAgentRelease() (agentReleaseManifest, error) {
 	if len(raw) > 64*1024 {
 		return m, fmt.Errorf("Agent 发行清单超过大小限制")
 	}
+	if e = verifyAgentReleaseSignature(raw, requireSignature); e != nil {
+		return m, e
+	}
 	if e = json.Unmarshal(raw, &m); e != nil {
 		return m, fmt.Errorf("Agent 发行清单无效")
 	}
@@ -53,6 +65,50 @@ func readAgentRelease() (agentReleaseManifest, error) {
 	}
 	return m, nil
 }
+func readSmallAgentFile(name string, limit int64) ([]byte, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("Agent 信任文件过大")
+	}
+	return b, nil
+}
+
+func verifyAgentReleaseSignature(raw []byte, required bool) error {
+	keyFile := os.Getenv("PPEELINK_AGENT_PUBLIC_KEY_FILE")
+	if keyFile == "" {
+		if required {
+			return fmt.Errorf("首装前请配置独立的 Agent 发布公钥")
+		}
+		return nil
+	}
+	keyPEM, err := readSmallAgentFile(keyFile, 4096)
+	if err != nil {
+		return fmt.Errorf("Agent 发布公钥不可读")
+	}
+	block, rest := pem.Decode(keyPEM)
+	if block == nil || block.Type != "PUBLIC KEY" || strings.TrimSpace(string(rest)) != "" {
+		return fmt.Errorf("Agent 发布公钥必须是单个 Ed25519 PEM 公钥")
+	}
+	key, err := x509.ParsePKIXPublicKey(block.Bytes)
+	pub, ok := key.(ed25519.PublicKey)
+	if err != nil || !ok {
+		return fmt.Errorf("Agent 发布公钥必须使用 Ed25519")
+	}
+	sig, err := readSmallAgentFile(filepath.Join(agentReleaseDirectory(), "release.json.sig"), ed25519.SignatureSize)
+	if err != nil || !ed25519.Verify(pub, raw, sig) {
+		return fmt.Errorf("Agent 发行清单缺少有效发布签名")
+	}
+	return nil
+}
+
 func currentAgentReleaseVersion() string {
 	m, e := readAgentRelease()
 	if e != nil {
@@ -60,66 +116,133 @@ func currentAgentReleaseVersion() string {
 	}
 	return m.Version
 }
-func loadAgentArtifact(arch string) (agentArtifact, error) {
+
+type cachedArtifactDigest struct {
+	path, digest string
+	info         os.FileInfo
+}
+
+var artifactDigestCache = struct {
+	sync.Mutex
+	byArch map[string]cachedArtifactDigest
+}{byArch: make(map[string]cachedArtifactDigest)}
+
+func describedAgentArtifact(arch string) (agentArtifact, os.FileInfo, error) {
 	if arch == "" {
 		arch = runtime.GOARCH
 	}
 	switch arch {
 	case "amd64", "arm64", "arm":
 	default:
-		return agentArtifact{}, fmt.Errorf("未发布此架构的 Agent：%s", arch)
+		return agentArtifact{}, nil, fmt.Errorf("未发布此架构的 Agent：%s", arch)
 	}
-	m, e := readAgentRelease()
-	if e != nil {
-		return agentArtifact{}, e
+	m, err := readAgentRelease()
+	if err != nil {
+		return agentArtifact{}, nil, err
 	}
 	entry, ok := m.Artifacts["linux/"+arch]
 	if !ok {
-		return agentArtifact{}, fmt.Errorf("尚未发布 Linux %s Agent", arch)
+		return agentArtifact{}, nil, fmt.Errorf("尚未发布 Linux %s Agent", arch)
 	}
 	if entry.File == "" || filepath.Base(entry.File) != entry.File || strings.ContainsAny(entry.File, "\\\x00") {
-		return agentArtifact{}, fmt.Errorf("Agent 发行文件名无效")
+		return agentArtifact{}, nil, fmt.Errorf("Agent 发行文件名无效")
 	}
-	expected, e := hex.DecodeString(entry.SHA256)
-	if e != nil || len(expected) != sha256.Size {
-		return agentArtifact{}, fmt.Errorf("Agent 发行校验值无效")
+	expected, err := hex.DecodeString(entry.SHA256)
+	if err != nil || len(expected) != sha256.Size {
+		return agentArtifact{}, nil, fmt.Errorf("Agent 发行校验值无效")
 	}
 	path := filepath.Join(agentReleaseDirectory(), entry.File)
-	info, e := os.Lstat(path)
-	if e != nil || !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > 128<<20 {
-		return agentArtifact{}, fmt.Errorf("Agent 发行文件缺失或无效")
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > 128<<20 {
+		return agentArtifact{}, nil, fmt.Errorf("Agent 发行文件缺失或无效")
 	}
-	f, e := os.Open(path)
-	if e != nil {
-		return agentArtifact{}, e
-	}
-	defer f.Close()
-	h := sha256.New()
-	n, e := io.Copy(h, io.LimitReader(f, (128<<20)+1))
-	if e != nil || n != info.Size() {
-		return agentArtifact{}, fmt.Errorf("Agent 发行文件读取失败")
-	}
-	digest := hex.EncodeToString(h.Sum(nil))
-	if digest != strings.ToLower(entry.SHA256) {
-		return agentArtifact{}, fmt.Errorf("Agent 发行文件 SHA256 不匹配")
-	}
-	return agentArtifact{Path: path, Version: m.Version, SHA256: digest}, nil
+	return agentArtifact{Path: path, Version: m.Version, SHA256: strings.ToLower(entry.SHA256)}, info, nil
 }
+
+func sameArtifactFile(a, b os.FileInfo) bool {
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
+func verifiedAgentFile(a agentArtifact, info os.FileInfo) (*os.File, error) {
+	f, err := os.Open(a.Path)
+	if err != nil {
+		return nil, err
+	}
+	closeBad := func(message string) (*os.File, error) {
+		f.Close()
+		return nil, fmt.Errorf("%s", message)
+	}
+	opened, err := f.Stat()
+	if err != nil || !sameArtifactFile(info, opened) {
+		return closeBad("Agent 发行文件在校验前已变化")
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, (128<<20)+1))
+	after, statErr := f.Stat()
+	if err != nil || n != info.Size() || statErr != nil || !sameArtifactFile(opened, after) {
+		return closeBad("Agent 发行文件读取失败或在校验期间已变化")
+	}
+	if hex.EncodeToString(h.Sum(nil)) != a.SHA256 {
+		return closeBad("Agent 发行文件 SHA256 不匹配")
+	}
+	if _, err = f.Seek(0, io.SeekStart); err != nil {
+		return closeBad("Agent 发行文件不能重读")
+	}
+	return f, nil
+}
+
+func loadAgentArtifact(arch string) (agentArtifact, error) {
+	a, info, err := describedAgentArtifact(arch)
+	if err != nil {
+		return agentArtifact{}, err
+	}
+	f, err := verifiedAgentFile(a, info)
+	if err != nil {
+		return agentArtifact{}, err
+	}
+	f.Close()
+	return a, nil
+}
+
 func agentArtifactHash(arch string) string {
-	a, e := loadAgentArtifact(arch)
-	if e != nil {
+	if arch == "" {
+		arch = runtime.GOARCH
+	}
+	a, info, err := describedAgentArtifact(arch)
+	if err != nil {
 		return ""
 	}
+	artifactDigestCache.Lock()
+	defer artifactDigestCache.Unlock()
+	old := artifactDigestCache.byArch[arch]
+	if old.info != nil && old.path == a.Path && old.digest == a.SHA256 && sameArtifactFile(old.info, info) {
+		return a.SHA256
+	}
+	f, err := verifiedAgentFile(a, info)
+	if err != nil {
+		delete(artifactDigestCache.byArch, arch)
+		return ""
+	}
+	f.Close()
+	artifactDigestCache.byArch[arch] = cachedArtifactDigest{a.Path, a.SHA256, info}
 	return a.SHA256
 }
+
 func serveAgentArtifact(c *gin.Context, filename string) {
-	a, e := loadAgentArtifact(c.Query("arch"))
-	if e != nil {
-		c.JSON(503, gin.H{"code": "50300", "msg": e.Error()})
+	a, info, err := describedAgentArtifact(c.Query("arch"))
+	if err != nil {
+		c.JSON(503, gin.H{"code": "50300", "msg": err.Error()})
 		return
 	}
+	f, err := verifiedAgentFile(a, info)
+	if err != nil {
+		c.JSON(503, gin.H{"code": "50300", "msg": "Agent 发行文件未通过校验"})
+		return
+	}
+	defer f.Close()
 	c.Header("Content-Disposition", "attachment; filename="+filename)
+	c.Header("Cache-Control", "no-store")
 	c.Header("X-Agent-Version", a.Version)
 	c.Header("X-Agent-SHA256", a.SHA256)
-	c.File(a.Path)
+	http.ServeContent(c.Writer, c.Request, filename, info.ModTime(), f)
 }

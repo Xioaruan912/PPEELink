@@ -66,6 +66,7 @@ export interface WebDAVBackupConfig {
   username: string;
   password?: string;
   hasPassword?: boolean;
+  keyError?: string;
   remoteDir: string;
   schedule: "off" | "daily" | "every3d" | "weekly";
   keepCount: number;
@@ -104,14 +105,14 @@ export const listWebDAVBackups = () =>
     url: "/api/v1/ops/backup/webdav/list",
     method: "get",
   });
-export const restoreWebDAVBackup = (file: string) =>
+export const restoreWebDAVBackup = (file: string, allowLegacyPlaintext = false) =>
   request({
     url: "/api/v1/ops/backup/webdav/restore",
     method: "post",
-    data: { file },
+    data: { file, allowLegacyPlaintext },
   });
 
-/** 上传本机 .tar.gz 完整备份并原地恢复整机数据库与模板。 */
+/** 上传本机 .tar.gz 或 .tar.gz.enc 完整备份并原地恢复整机数据库与模板。 */
 export async function restoreFullBackupFile(file: File) {
   const form = new FormData();
   form.append("file", file);

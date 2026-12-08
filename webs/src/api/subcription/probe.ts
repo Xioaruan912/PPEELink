@@ -2,6 +2,24 @@ import request from "@/utils/request";
 
 export type ProbePolicy = "panel" | "any" | "all" | "manual";
 
+export interface ProbeUpgradeReceipt {
+  status: "queued" | "waiting-version" | "verified" | "restart-unverified" | "unconfirmed" | "failed";
+  targetVersion: string;
+  requestedAt: string;
+  deliveredAt?: string;
+  reportedAt?: string;
+  error?: string;
+}
+
+export interface ProbeConfigResult {
+  probeId: number;
+  probeName: string;
+  ok: boolean;
+  saved: boolean;
+  status: "unavailable" | "offline" | "save-failed" | "saved" | "busy" | "acknowledged" | "failed" | "unconfirmed";
+  message: string;
+}
+
 export interface Probe {
   id: number;
   name: string;
@@ -24,6 +42,7 @@ export interface Probe {
   version?: string;
   latestVersion?: string;
   updateAvailable?: boolean;
+  upgradeReceipt?: ProbeUpgradeReceipt | null;
 }
 
 export interface HistoryPoint {
@@ -155,7 +174,7 @@ export function deleteProbe(id: number) {
 }
 
 export function updateProbe(id: number) {
-  return request({
+  return request<ProbeUpgradeReceipt>({
     url: "/api/v1/probes/update",
     method: "post",
     data: { id },
@@ -579,7 +598,8 @@ export function getProbeTopology() {
 }
 
 export function pushProbeConfig(data: {
-  probeIds?: number[];
+  probeIds: number[];
+  autoProbe?: boolean;
   panelUrl?: string;
   concurrency?: number;
   reportPublicIp?: boolean;
@@ -588,12 +608,7 @@ export function pushProbeConfig(data: {
   clashSecret?: string;
 }) {
   return request<{
-    results: {
-      probeId: number;
-      probeName: string;
-      ok: boolean;
-      message: string;
-    }[];
+    results: ProbeConfigResult[];
     okCount: number;
     total: number;
   }>({

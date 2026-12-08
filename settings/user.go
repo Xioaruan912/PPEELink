@@ -1,35 +1,24 @@
 package settings
 
 import (
-	"log"
+	"errors"
+	"strings"
+
 	"ppeelink/models"
 )
 
-// 重置默认用户
-func ResetUser(username string, password string) {
-	// 如果账号或者密码为空
-	if username == "" || password == "" {
-		log.Println("账号或者密码不能为空")
-		return
+// ResetUser changes only the named administrator, preserving accounts and
+// subscription assignments. This is also the local recovery for pre-upgrade
+// installations that still use the legacy built-in password.
+func ResetUser(username, password string) error {
+	username = strings.TrimSpace(username)
+	if username == "" || len(password) < 12 || len(password) > 72 ||
+		password == models.DefaultPassword || strings.EqualFold(password, username) {
+		return errors.New("请指定现有管理员账号及 12–72 字节的新密码（不能与用户名相同）")
 	}
-	if len(password) < 6 {
-		log.Println("密码不能小于6位数")
-		return
+	user := &models.User{Username: username}
+	if err := user.Find(); err != nil || !user.IsAdmin() || user.Disabled {
+		return errors.New("未找到指定的启用中管理员")
 	}
-	User := &models.User{}
-	// 获取所有用户
-	users, err := User.All()
-	if err != nil {
-		log.Printf("用户存在")
-	}
-	// 遍历所有用户
-	for _, user := range users {
-		// 删除所有用户
-		user.Del()
-	}
-
-	//打印输出
-	log.Printf("用户凭据已更新: %s", username)
-	User = &models.User{Username: username, Password: password, Role: "admin", Nickname: "管理员"}
-	User.Create()
+	return user.Set(&models.User{Password: password})
 }

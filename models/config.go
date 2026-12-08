@@ -1,10 +1,11 @@
 package models
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"fmt"
 	"log"
 	"os"
-	"ppeelink/utils"
 
 	"gopkg.in/yaml.v3"
 )
@@ -17,28 +18,37 @@ import (
 
 // Config 配置结构体
 type Config struct {
-	JwtSecret  string `yaml:"jwt_secret"`  // JWT密钥
-	ExpireDays int    `yaml:"expire_days"` // 过期天数
-	Port       int    `yaml:"port"`        // 端口号
+	JwtSecret   string `yaml:"jwt_secret"`  // JWT密钥
+	ExpireDays  int    `yaml:"expire_days"` // 过期天数
+	BindAddress string `yaml:"bind_address,omitempty"`
+	Port        int    `yaml:"port"` // 端口号
 }
 
 var comment string = `# jwt_secret: JWT密钥
 # expire_days: token 过期天数
 # port: 启动端口
+# bind_address: 面板监听 IP（新装默认 127.0.0.1；旧配置空值保留原监听行为）
 `
 
 // 初始化配置
 func ConfigInit() {
 	// 确保配置目录存在，否则首次安装时配置无法写入
-	if err := os.MkdirAll("./db", 0o755); err != nil {
+	if err := os.MkdirAll("./db", 0o700); err != nil {
 		log.Println("创建配置目录失败:", err)
 	}
 	_, statErr := os.Stat("./db/config.yaml")
 	missing := os.IsNotExist(statErr)
 	cfg := ReadConfig()
 	dirty := missing
+	if missing {
+		cfg.BindAddress = "127.0.0.1"
+	}
 	if cfg.JwtSecret == "" {
-		cfg.JwtSecret = utils.RandString(43) // 加密安全随机JWT密钥
+		var raw [32]byte
+		if _, err := rand.Read(raw[:]); err != nil {
+			log.Fatal("无法生成 JWT 签名密钥")
+		}
+		cfg.JwtSecret = base64.RawURLEncoding.EncodeToString(raw[:])
 		dirty = true
 	}
 	if cfg.ExpireDays == 0 {

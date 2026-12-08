@@ -4,24 +4,19 @@ import (
 	"encoding/base64"
 	"fmt"
 	"os"
-	"ppeelink/utils"
 	"regexp"
 	"strings"
-	"time"
 )
 
-// remoteFetchClient is a shared, SSRF-guarded, time-bounded client used when a
-// node/template references a remote config file by URL.
-var remoteFetchClient = utils.SafeHTTPClient(20 * time.Second)
-
 type SqlConfig struct {
-	AppRules    []AppRule    `json:"appRules,omitempty"`
-	CustomRules []CustomRule `json:"customRules,omitempty"`
-	Clash       string       `json:"clash"`
-	Surge    string    `json:"surge"`
-	Loon     string    `json:"loon"`
-	Udp      bool      `json:"udp"`
-	Cert     bool      `json:"cert"`
+	TemplateData []byte       `json:"-"` // validated bytes, never populated from config JSON
+	AppRules     []AppRule    `json:"appRules,omitempty"`
+	CustomRules  []CustomRule `json:"customRules,omitempty"`
+	Clash        string       `json:"clash"`
+	Surge        string       `json:"surge"`
+	Loon         string       `json:"loon"`
+	Udp          bool         `json:"udp"`
+	Cert         bool         `json:"cert"`
 	// ProxyProvider 为真时 Clash 配置通过 proxy-provider 引用节点列表
 	ProxyProvider bool `json:"proxyProvider,omitempty"`
 }

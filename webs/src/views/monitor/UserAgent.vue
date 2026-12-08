@@ -4,6 +4,7 @@ import {
   nextTick,
   onActivated,
   onBeforeUnmount,
+  onDeactivated,
   onMounted,
   ref,
   watch,
@@ -26,6 +27,7 @@ import CountryFlag from "@/ui/CountryFlag.vue";
 import RowIconButton from "@/ui/RowIconButton.vue";
 import { displayNodeName } from "@/utils/nodeDisplay";
 import AgentManagerDrawer from "./components/AgentManagerDrawer.vue";
+import { describeUpgrade, pendingUpgrade } from "./components/fleetSettings";
 import ClashBatchDrawer from "./components/ClashBatchDrawer.vue";
 import LatencySparkline from "./components/LatencySparkline.vue";
 import LatencyDetailModal, {
@@ -42,6 +44,7 @@ import {
   triggerUserProbe,
   updateProbe,
   type Probe,
+  type ProbeUpgradeReceipt,
   type ProbeCommands,
   type SparklinesResponse,
 } from "@/api/subcription/probe";
@@ -127,6 +130,34 @@ function selectUaTab(next: "clash" | "direct") {
 const query = ref("");
 const statusFilter = ref<"all" | "ok" | "fail" | "untested">("all");
 let autoRefreshTimer: ReturnType<typeof setInterval> | null = null;
+let upgradeRefreshTimer: ReturnType<typeof setInterval> | null = null;
+let upgradeRefreshBusy = false;
+
+function recordUpgradeReceipt(id: number, receipt: ProbeUpgradeReceipt) {
+  const device = probes.value.find(p => p.id === id);
+  if (device) device.upgradeReceipt = receipt;
+}
+
+function stopUpgradePolling() {
+  if (upgradeRefreshTimer !== null) clearInterval(upgradeRefreshTimer);
+  upgradeRefreshTimer = null;
+}
+
+function startUpgradePolling() {
+  if (upgradeRefreshTimer !== null) return;
+  upgradeRefreshTimer = setInterval(async () => {
+    if (upgradeRefreshBusy || loading.value || !probes.value.some(p => pendingUpgrade(p.upgradeReceipt))) return;
+    upgradeRefreshBusy = true;
+    try {
+      const res = await getProbes();
+      if (res.data && !loading.value) probes.value = res.data;
+    } catch {
+      // Keep the last receipt visible until a later refresh identifies an outcome.
+    } finally {
+      upgradeRefreshBusy = false;
+    }
+  }, 4000);
+}
 
 const addDialogVisible = ref(false);
 const creating = ref(false);
@@ -465,11 +496,9 @@ async function handleUpdateProbe(probe: Probe) {
   }
   updatingProbeId.value = probe.id;
   try {
-    const res = (await updateProbe(probe.id)) as any;
-    ElMessage.success(res?.msg || "已下发更新");
-    setTimeout(() => {
-      void refreshAll();
-    }, 3500);
+    const { data } = await updateProbe(probe.id);
+    if (data) recordUpgradeReceipt(probe.id, data);
+    ElMessage.info("升级请求已受理，等待设备回报");
   } catch (err: any) {
     ElMessage.error(err?.message || "更新失败");
   } finally {
@@ -571,6 +600,7 @@ watch(selectedProbeId, () => {
 });
 
 onMounted(async () => {
+  startUpgradePolling();
   await refreshAll();
   await nextTick();
   animateEntrance();
@@ -581,9 +611,14 @@ onMounted(async () => {
   }, 60000);
 });
 
-onActivated(refreshAll);
+onActivated(() => {
+  startUpgradePolling();
+  void refreshAll();
+});
+onDeactivated(stopUpgradePolling);
 
 onBeforeUnmount(() => {
+  stopUpgradePolling();
   if (autoRefreshTimer) {
     clearInterval(autoRefreshTimer);
     autoRefreshTimer = null;
@@ -791,6 +826,9 @@ onBeforeUnmount(() => {
             </span>
           </div>
 
+          <p v-if="p.upgradeReceipt" class="device-upgrade-receipt" aria-live="polite">
+            {{ describeUpgrade(p.upgradeReceipt) }}
+          </p>
           <footer class="device-foot" @click.stop>
             <UiButton
               size="sm"
@@ -810,7 +848,7 @@ onBeforeUnmount(() => {
                     ? `更新至 v${p.latestVersion}`
                     : '远程更新'
                 "
-                :disabled="updatingProbeId === p.id"
+                :disabled="updatingProbeId === p.id || pendingUpgrade(p.upgradeReceipt)"
                 @click="handleUpdateProbe(p)"
               />
               <RowIconButton
@@ -1207,13 +1245,22 @@ onBeforeUnmount(() => {
       :probes="probes"
       @refresh="refreshAll"
       @reset-token="handleResetToken"
+      @upgrade-receipt="recordUpgradeReceipt"
     />
   </div>
 </template>
 
 <style scoped>
+.device-upgrade-receipt {
+  margin: 0;
+  color: var(--c-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
 .ua-gallery {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 24px;
   padding-bottom: 32px;
 }
@@ -1346,6 +1393,8 @@ onBeforeUnmount(() => {
 .masthead-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  max-width: 100%;
   gap: 8px;
 }
 

@@ -17,7 +17,7 @@ RUN go build -tags "with_utls with_quic" -ldflags="-w -s" -o /out/ppeelink .
 
 FROM alpine:3.22
 WORKDIR /app
-ENV TZ=Asia/Shanghai
+ENV TZ=Asia/Shanghai PPEELINK_BIND_ADDR=0.0.0.0
 RUN apk add --no-cache ca-certificates tzdata \
     && mkdir -p /app/db /app/logs /app/template
 COPY --from=builder /out/ppeelink /app/ppeelink

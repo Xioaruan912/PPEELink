@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 // Subcription 结构体
@@ -75,58 +76,43 @@ func (sub *Subcription) Add() error {
 		sub.Token = GenerateToken()
 	}
 
-	// 首先创建 Subcription 记录，不包括多对多关系
-	if err := DB.Create(sub).Error; err != nil {
-		return err
-	}
-	// 然后建立多对多关系
-
-	// log.Println("Adding subscription nodes:", sub.Nodes)
-	if err := DB.Model(sub).Association("Nodes").Append(sub.Nodes); err != nil {
-		return err
-	}
-	// 建立分组引用关系
-	return DB.Model(sub).Association("GroupRefs").Replace(sub.GroupRefs)
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Omit("Nodes", "GroupRefs", "SubLogs").Create(sub).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(sub).Association("Nodes").Replace(sub.Nodes); err != nil {
+			return err
+		}
+		return tx.Model(sub).Association("GroupRefs").Replace(sub.GroupRefs)
+	})
 }
 
-// Update 更新订阅
-func (sub *Subcription) Update(NewName *Subcription) error {
-	// 查找现有订阅
-	var existingSub Subcription
-	if err := DB.Where("id = ? or name = ?", sub.ID, sub.Name).First(&existingSub).Error; err != nil {
-		return err // 订阅不存在
-	}
-
-	// 更新非多对多字段，包括 NodeOrder
-	existingSub.Name = NewName.Name // 新名称
-	existingSub.Config = NewName.Config
-	existingSub.Pipeline = NewName.Pipeline
-	existingSub.LastGoodSnapshot = NewName.LastGoodSnapshot
-
-	// 更新 NodeOrder 字段
-	if len(NewName.Nodes) > 0 {
-		names := make([]string, len(NewName.Nodes))
-		for i, node := range NewName.Nodes {
-			names[i] = node.Name
+// Membership changes and policy edits become visible as one version; an edit
+// does not overwrite independently rotated tokens or changed expiry dates.
+func (sub *Subcription) Update(next *Subcription) error {
+	return DB.Transaction(func(tx *gorm.DB) error {
+		var current Subcription
+		q := tx
+		if sub.ID != 0 {
+			q = q.Where("id = ?", sub.ID)
+		} else {
+			q = q.Where("name = ?", sub.Name)
 		}
-		existingSub.NodeOrder = strings.Join(names, ",")
-	} else {
-		existingSub.NodeOrder = "" // 如果没有节点，清空
-	}
-
-	// 保存更新
-	if err := DB.Save(&existingSub).Error; err != nil {
-		return err
-	}
-
-	// 更新多对多关系: Replace 会清除旧关联并建立新关联
-	// 确保 sub.Nodes 包含了新的排序后的节点对象
-	log.Println("Updating subscription nodes:", NewName.SubLogs)
-	if err := DB.Model(&existingSub).Association("Nodes").Replace(NewName.Nodes); err != nil {
-		return err
-	}
-	// 更新分组引用关系
-	return DB.Model(&existingSub).Association("GroupRefs").Replace(NewName.GroupRefs)
+		if err := q.First(&current).Error; err != nil {
+			return err
+		}
+		names := make([]string, 0, len(next.Nodes))
+		for _, n := range next.Nodes {
+			names = append(names, n.Name)
+		}
+		if err := tx.Model(&current).Updates(map[string]any{"name": next.Name, "config": next.Config, "pipeline": next.Pipeline, "last_good_snapshot": next.LastGoodSnapshot, "node_order": strings.Join(names, ",")}).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&current).Association("Nodes").Replace(next.Nodes); err != nil {
+			return err
+		}
+		return tx.Model(&current).Association("GroupRefs").Replace(next.GroupRefs)
+	})
 }
 
 // Find 查找订阅 (通常用于获取单个订阅的详细信息，包括其关联节点和日志)
@@ -163,7 +149,10 @@ func FindSubscriptionByToken(token string) (*Subcription, error) {
 		return nil, gorm.ErrRecordNotFound
 	}
 	var sub Subcription
-	if err := DB.Where("lower(token) = ?", token).First(&sub).Error; err != nil {
+	// The default SQL logger interpolates bind values on errors and slow SQL.
+	// This public lookup must not put a subscription credential in server logs.
+	lookup := DB.Session(&gorm.Session{Logger: DB.Logger.LogMode(logger.Silent)})
+	if err := lookup.Where("lower(token) = ?", token).First(&sub).Error; err != nil {
 		return nil, err
 	}
 	return &sub, nil
@@ -220,18 +209,19 @@ func (sub *Subcription) IPlogUpdate() error {
 
 // Del 删除订阅 (与节点排序无关，保持不变)
 func (sub *Subcription) Del() error {
-	// 清除多对多关系
-	err := DB.Model(sub).Association("Nodes").Clear()
-	if err != nil {
-		return err
-	}
-	// 清除分组引用关系
-	err = DB.Model(sub).Association("GroupRefs").Clear()
-	if err != nil {
-		return err
-	}
-	// 删除主记录，由于 SubLogs 使用 foreignKey，理论上 GORM 应该能级联删除子记录。
-	// 但为了确保，你也可以显式删除 SubLogs:
-	// DB.Where("subcription_id = ?", sub.ID).Delete(&SubLogs{})
-	return DB.Delete(sub).Error
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(sub).Association("Nodes").Clear(); err != nil {
+			return err
+		}
+		if err := tx.Model(sub).Association("GroupRefs").Clear(); err != nil {
+			return err
+		}
+		if err := tx.Where("subscription_id = ?", sub.ID).Delete(&SubscriptionArtifactPointer{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("subscription_id = ?", sub.ID).Delete(&SubscriptionArtifact{}).Error; err != nil {
+			return err
+		}
+		return tx.Delete(sub).Error
+	})
 }

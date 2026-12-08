@@ -70,7 +70,11 @@ func TestMiddlewareForcesPasswordChangeAndRoles(t *testing.T) {
 	check := func(username, path string) int {
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
-		c.Request = httptest.NewRequest(http.MethodGet, path, nil)
+		method := http.MethodGet
+		if path == "/api/v1/users/update" {
+			method = http.MethodPost
+		}
+		c.Request = httptest.NewRequest(method, path, nil)
 		if !middlewares.AuthorizeUser(c, username) {
 			return rec.Code
 		}
@@ -94,22 +98,22 @@ func TestMiddlewareForcesPasswordChangeAndRoles(t *testing.T) {
 	}
 }
 
-func TestVerifyFlagsDefaultPassword(t *testing.T) {
+func TestVerifyRejectsLegacyPasswordAndAllowsLocalReset(t *testing.T) {
 	setupTestDB(t)
 	u := &models.User{Username: "root", Password: models.DefaultPassword, Role: models.RoleAdmin}
 	if err := u.Create(); err != nil {
 		t.Fatal(err)
 	}
 	login := &models.User{Username: "root", Password: models.DefaultPassword}
-	if err := login.Verify(); err != nil || !login.MustChangePassword {
-		t.Fatalf("default password login must require change: %v %+v", err, login)
+	if err := login.Verify(); err == nil {
+		t.Fatal("legacy built-in password is unsafe for HTTP logins")
 	}
-	if err := login.Set(&models.User{Password: "a-better-password"}); err != nil {
+	if err := u.Set(&models.User{Password: "a-better-password"}); err != nil {
 		t.Fatal(err)
 	}
 	again := &models.User{Username: "root", Password: "a-better-password"}
 	if err := again.Verify(); err != nil || again.MustChangePassword {
-		t.Fatalf("password change must clear the flag: %v %+v", err, again)
+		t.Fatalf("password change must clear the flag: %v", err)
 	}
 }
 

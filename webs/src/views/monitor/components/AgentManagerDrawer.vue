@@ -6,10 +6,19 @@ import { StatusDot, UiButton, UiDrawer } from "@/ui";
 import {
   deleteProbe,
   pushProbeConfig,
-  toggleProbeAuto,
   updateProbe,
   type Probe,
+  type ProbeConfigResult,
+  type ProbeUpgradeReceipt,
 } from "@/api/subcription/probe";
+import {
+  commonFleetValue,
+  describeUpgrade,
+  fleetRuntimePatch,
+  fleetTargets,
+  pendingUpgrade,
+  type FleetRuntimeDraft,
+} from "./fleetSettings";
 
 const props = defineProps<{
   modelValue: boolean;
@@ -20,6 +29,7 @@ const emit = defineEmits<{
   (e: "update:modelValue", v: boolean): void;
   (e: "refresh"): void;
   (e: "reset-token", probe: Probe): void;
+  (e: "upgrade-receipt", id: number, receipt: ProbeUpgradeReceipt): void;
 }>();
 
 const visible = computed({
@@ -29,62 +39,57 @@ const visible = computed({
 
 const selectedIds = ref<Set<number>>(new Set());
 const batchBusy = ref(false);
-const rowStatus = ref<
-  Record<number, { state: "running" | "ok" | "err"; text: string }>
->({});
+const dispatchErrors = ref<Record<number, string>>({});
 
-// Card 2: Panel URL Migration
+// Panel URL migration, runtime, and Clash each show their own device outcomes.
 const migrateUrl = ref("");
 const migratingUrl = ref(false);
-const urlResults = ref<
-  { probeId: number; probeName: string; ok: boolean; message: string }[]
->([]);
+const urlResults = ref<ProbeConfigResult[]>([]);
+const runtimeResults = ref<ProbeConfigResult[]>([]);
+const clashResults = ref<ProbeConfigResult[]>([]);
 
-// Card 3: Privacy & Runtime Parameters
-const runtimeForm = reactive({
-  autoProbe: false,
-  reportPublicIp: true,
-  allowClash: true,
-  concurrency: 4,
+const emptyRuntime = (): FleetRuntimeDraft => ({
+  autoProbe: null,
+  reportPublicIp: null,
+  allowClash: null,
+  concurrency: null,
 });
+const runtimeForm = reactive(emptyRuntime());
+const runtimeFields = [
+  { key: "autoProbe", label: "1 分钟自动采样" },
+  { key: "reportPublicIp", label: "上报本机公网 IP 与运营商" },
+  { key: "allowClash", label: "允许 Clash / Mihomo 联动" },
+] as const;
 const savingRuntime = ref(false);
+const patch = computed(() => fleetRuntimePatch(runtimeForm));
 
-// Card 4: Clash External Control
-const clashForm = reactive({
-  clashApi: "http://127.0.0.1:9090",
-  clashSecret: "",
-});
+const clashForm = reactive({ clashApi: "", clashSecret: "" });
 const savingClash = ref(false);
 
 const latestVersion = computed(
-  () => props.probes.find((p) => p.latestVersion)?.latestVersion || "1.12"
+  () => props.probes.find(p => p.latestVersion)?.latestVersion || ""
 );
-
-const onlineProbes = computed(() => props.probes.filter((p) => p.online));
+const onlineProbes = computed(() => props.probes.filter(p => p.enabled && p.online));
 const updatableOnline = computed(() =>
-  props.probes.filter((p) => p.online && p.updateAvailable)
+  onlineProbes.value.filter(p => p.updateAvailable && !pendingUpgrade(p.upgradeReceipt))
 );
-
 const selectedProbes = computed(() =>
-  props.probes.filter((p) => selectedIds.value.has(p.id))
+  props.probes.filter(p => selectedIds.value.has(p.id))
 );
-const selectedOnline = computed(() =>
-  selectedProbes.value.filter((p) => p.online)
+const selectedOnline = computed(() => selectedProbes.value.filter(p => p.online));
+const targets = computed(() => fleetTargets(props.probes, selectedIds.value));
+const targetScopeLabel = computed(() => selectedIds.value.size
+  ? `所选在线设备（${targets.value.length}/${selectedIds.value.size}）`
+  : `全部在线（${targets.value.length}）`
 );
+const commonConcurrency = computed(() => commonFleetValue(targets.value, p => p.concurrency || 4));
 
-const targetProbeIds = computed(() => {
-  if (selectedIds.value.size > 0) {
-    return Array.from(selectedIds.value);
-  }
-  return onlineProbes.value.map((p) => p.id);
-});
-
-const targetScopeLabel = computed(() => {
-  if (selectedIds.value.size > 0) {
-    return `已选 ${selectedIds.value.size} 台`;
-  }
-  return `全部在线 (${onlineProbes.value.length})`;
-});
+function unchanged(key: (typeof runtimeFields)[number]["key"]) {
+  const value = commonFleetValue(targets.value, p => key === "autoProbe" ? Boolean(p.autoProbe) : p[key] ?? true);
+  return value === null && targets.value.length
+    ? "保持原样（设备设置不同）"
+    : value === null ? "保持原样" : `保持原样（当前${value ? "开启" : "关闭"}）`;
+}
 
 function toggleOne(id: number) {
   const next = new Set(selectedIds.value);
@@ -93,70 +98,50 @@ function toggleOne(id: number) {
   selectedIds.value = next;
 }
 
-function hydrateFromProbes() {
-  const sample =
-    selectedProbes.value[0] || onlineProbes.value[0] || props.probes[0];
-  if (!sample) return;
-  runtimeForm.autoProbe = Boolean(sample.autoProbe);
-  runtimeForm.reportPublicIp = sample.reportPublicIp ?? true;
-  runtimeForm.allowClash = sample.allowClash ?? true;
-  runtimeForm.concurrency = sample.concurrency || 4;
-  clashForm.clashApi = sample.clashApi || "http://127.0.0.1:9090";
+function resetDrafts() {
+  Object.assign(runtimeForm, emptyRuntime());
+  clashForm.clashApi = "";
+  clashForm.clashSecret = "";
 }
-
-watch(
-  () => props.modelValue,
-  (open) => {
-    if (open) {
-      urlResults.value = [];
-      if (!migrateUrl.value) {
-        migrateUrl.value = window.location.origin;
-      }
-      hydrateFromProbes();
-    } else {
-      selectedIds.value = new Set();
-      rowStatus.value = {};
-    }
+watch(() => props.modelValue, open => {
+  if (open) {
+    urlResults.value = [];
+    runtimeResults.value = [];
+    clashResults.value = [];
+    if (!migrateUrl.value) migrateUrl.value = window.location.origin;
+  } else {
+    selectedIds.value = new Set();
+    dispatchErrors.value = {};
   }
-);
+  resetDrafts();
+});
+watch(selectedIds, resetDrafts);
 
-async function runBatchUpgrade(targets: Probe[]) {
-  const onlineTargets = targets.filter((p) => p.online);
+async function runBatchUpgrade(candidates: Probe[]) {
+  const onlineTargets = candidates.filter(p => p.enabled && p.online && !pendingUpgrade(p.upgradeReceipt));
   if (!onlineTargets.length) {
     ElMessage.warning("没有可升级的在线设备");
     return;
   }
   batchBusy.value = true;
-  for (const p of onlineTargets) {
-    rowStatus.value[p.id] = { state: "running", text: "正在更新…" };
-  }
-  let okCount = 0;
-  await Promise.allSettled(
-    onlineTargets.map(async (p) => {
-      try {
-        await updateProbe(p.id);
-        okCount++;
-        rowStatus.value[p.id] = {
-          state: "ok",
-          text: `已升级至 v${latestVersion.value}`,
-        };
-      } catch (err: any) {
-        rowStatus.value[p.id] = {
-          state: "err",
-          text: err?.message || "更新失败",
-        };
-      }
-    })
-  );
+  let accepted = 0;
+  await Promise.all(onlineTargets.map(async p => {
+    delete dispatchErrors.value[p.id];
+    try {
+      const { data } = await updateProbe(p.id);
+      if (data) emit("upgrade-receipt", p.id, data);
+      accepted++;
+    } catch (err: any) {
+      dispatchErrors.value[p.id] = err?.message || "升级请求失败";
+    }
+  }));
   batchBusy.value = false;
-  if (okCount === onlineTargets.length) {
-    ElMessage.success(`已向 ${okCount} 台设备下发静默升级`);
+  if (accepted === onlineTargets.length) {
+    ElMessage.info(`已受理 ${accepted} 台设备的升级请求，结果以设备回报为准`);
   } else {
-    ElMessage.warning(`升级下发完成：${okCount}/${onlineTargets.length} 成功`);
+    ElMessage.warning(`受理 ${accepted}/${onlineTargets.length} 台设备的升级请求`);
   }
-  setTimeout(() => {
-    emit("refresh");
-  }, 4000);
+  emit("refresh");
 }
 
 async function runBatchDelete() {
@@ -212,25 +197,31 @@ async function handleSingleDelete(p: Probe) {
   }
 }
 
+function resultText(result: ProbeConfigResult) {
+  return result.saved && !result.ok ? `面板已保存；${result.message}` : result.message;
+}
+
+function notifyResults(data: { okCount: number; total: number } | undefined) {
+  if (!data) return;
+  const message = `已完成 ${data.okCount}/${data.total} 台，详情见设备结果`;
+  if (data.okCount === data.total) ElMessage.success(message);
+  else ElMessage.warning(message);
+}
+
 async function handleMigrateURL() {
   const url = migrateUrl.value.trim().replace(/\/+$/, "");
   if (!url.startsWith("http://") && !url.startsWith("https://")) {
     ElMessage.warning("请输入 http:// 或 https:// 开头的面板地址");
     return;
   }
-  if (!targetProbeIds.value.length) {
-    ElMessage.warning("暂无在线设备可下发");
-    return;
-  }
+  // Freeze this exact scope before showing the confirmation.
+  const probeIds = targets.value.map(p => p.id);
+  if (!probeIds.length) return;
   try {
     await ElMessageBox.confirm(
-      `将向 ${targetProbeIds.value.length} 台设备下发新面板地址「${url}」，设备会在连通预检通过后热切换。`,
+      `将向当前 ${probeIds.length} 台在线设备下发新面板地址「${url}」。`,
       "确认迁移面板地址",
-      {
-        type: "warning",
-        confirmButtonText: "立即下发",
-        cancelButtonText: "取消",
-      }
+      { type: "warning", confirmButtonText: "立即下发", cancelButtonText: "取消" }
     );
   } catch {
     return;
@@ -238,19 +229,9 @@ async function handleMigrateURL() {
   migratingUrl.value = true;
   urlResults.value = [];
   try {
-    const { data } = await pushProbeConfig({
-      probeIds:
-        selectedIds.value.size > 0 ? targetProbeIds.value : undefined,
-      panelUrl: url,
-    });
+    const { data } = await pushProbeConfig({ probeIds, panelUrl: url });
     urlResults.value = data?.results || [];
-    if (data?.okCount === data?.total && (data?.total || 0) > 0) {
-      ElMessage.success(`已向 ${data.okCount} 台设备完成地址切换`);
-    } else {
-      ElMessage.warning(
-        `切换完成：${data?.okCount || 0}/${data?.total || 0} 成功`
-      );
-    }
+    notifyResults(data);
   } catch (err: any) {
     ElMessage.error(err?.message || "地址下发失败");
   } finally {
@@ -259,24 +240,16 @@ async function handleMigrateURL() {
 }
 
 async function handleSaveRuntime() {
-  const targets =
-    selectedIds.value.size > 0 ? selectedProbes.value : props.probes;
-  if (!targets.length) return;
+  const probeIds = targets.value.map(p => p.id);
+  const changes = patch.value;
+  if (!probeIds.length || !Object.keys(changes).length || savingRuntime.value) return;
   savingRuntime.value = true;
+  runtimeResults.value = [];
   try {
-    await Promise.allSettled(
-      targets.map((p) => toggleProbeAuto(p.id, runtimeForm.autoProbe))
-    );
-    const { data } = await pushProbeConfig({
-      probeIds:
-        selectedIds.value.size > 0 ? targetProbeIds.value : undefined,
-      reportPublicIp: runtimeForm.reportPublicIp,
-      allowClash: runtimeForm.allowClash,
-      concurrency: runtimeForm.concurrency,
-    });
-    ElMessage.success(
-      `参数已保存，实时生效 ${data?.okCount || 0}/${data?.total || 0} 台`
-    );
+    const { data } = await pushProbeConfig({ probeIds, ...changes });
+    runtimeResults.value = data?.results || [];
+    notifyResults(data);
+    if (data && data.okCount === data.total) Object.assign(runtimeForm, emptyRuntime());
     emit("refresh");
   } catch (err: any) {
     ElMessage.error(err?.message || "参数下发失败");
@@ -286,22 +259,28 @@ async function handleSaveRuntime() {
 }
 
 async function handleSaveClash() {
-  const api = clashForm.clashApi.trim();
-  if (!api.startsWith("http://") && !api.startsWith("https://")) {
+  const probeIds = targets.value.map(p => p.id);
+  const clashApi = clashForm.clashApi.trim();
+  const clashSecret = clashForm.clashSecret.trim();
+  if (!probeIds.length || (!clashApi && !clashSecret) || savingClash.value) return;
+  if (clashApi && !clashApi.startsWith("http://") && !clashApi.startsWith("https://")) {
     ElMessage.warning("请输入有效的 Clash API 地址");
     return;
   }
   savingClash.value = true;
+  clashResults.value = [];
   try {
     const { data } = await pushProbeConfig({
-      probeIds:
-        selectedIds.value.size > 0 ? targetProbeIds.value : undefined,
-      clashApi: api,
-      clashSecret: clashForm.clashSecret,
+      probeIds,
+      ...(clashApi && { clashApi }),
+      ...(clashSecret && { clashSecret }),
     });
-    ElMessage.success(
-      `Clash 设置已下发 (${data?.okCount || 0}/${data?.total || 0})`
-    );
+    clashResults.value = data?.results || [];
+    notifyResults(data);
+    if (data && data.okCount === data.total) {
+      clashForm.clashApi = "";
+      clashForm.clashSecret = "";
+    }
     emit("refresh");
   } catch (err: any) {
     ElMessage.error(err?.message || "下发失败");
@@ -324,7 +303,7 @@ async function handleSaveClash() {
         <header class="fleet-card-head">
           <div class="fleet-title-group">
             <h3>版本与设备</h3>
-            <span class="fleet-pill mono">v{{ latestVersion }}</span>
+            <span v-if="latestVersion" class="fleet-pill mono">目标 v{{ latestVersion }}</span>
             <span class="fleet-pill is-ok mono">
               在线 {{ onlineProbes.length }}/{{ probes.length }}
             </span>
@@ -371,6 +350,8 @@ async function handleSaveClash() {
             <div class="fleet-node-left">
               <el-checkbox
                 :model-value="selectedIds.has(p.id)"
+                :aria-label="`选择设备 ${p.name}`"
+                :disabled="savingRuntime || savingClash || migratingUrl"
                 @change="toggleOne(p.id)"
               />
               <StatusDot :state="p.online ? 'ok' : 'idle'" />
@@ -385,8 +366,8 @@ async function handleSaveClash() {
                   <template v-if="p.updateAvailable">
                     → v{{ latestVersion }}
                   </template>
-                  <template v-if="rowStatus[p.id]">
-                    · {{ rowStatus[p.id].text }}
+                  <template v-if="dispatchErrors[p.id] || p.upgradeReceipt">
+                    · {{ dispatchErrors[p.id] || describeUpgrade(p.upgradeReceipt) }}
                   </template>
                 </span>
               </div>
@@ -398,7 +379,7 @@ async function handleSaveClash() {
                 type="button"
                 class="fleet-pill-btn"
                 :class="{ 'is-primary': p.updateAvailable }"
-                :disabled="batchBusy || rowStatus[p.id]?.state === 'running'"
+                :disabled="batchBusy || pendingUpgrade(p.upgradeReceipt)"
                 @click="runBatchUpgrade([p])"
               >
                 {{ p.updateAvailable ? "升级" : "重装" }}
@@ -445,7 +426,7 @@ async function handleSaveClash() {
             variant="primary"
             size="sm"
             :loading="migratingUrl"
-            :disabled="!onlineProbes.length"
+            :disabled="!targets.length"
             @click="handleMigrateURL"
           >
             一键下发 URL
@@ -459,8 +440,8 @@ async function handleSaveClash() {
             class="fleet-result-chip"
             :class="r.ok ? 'is-ok' : 'is-err'"
           >
-            <strong>{{ r.probeName }}</strong>
-            <span>{{ r.message }}</span>
+            <strong>{{ r.probeName || `设备 #${r.probeId}` }}</strong>
+            <span>{{ resultText(r) }}</span>
           </div>
         </div>
       </section>
@@ -476,7 +457,7 @@ async function handleSaveClash() {
             variant="primary"
             size="sm"
             :loading="savingRuntime"
-            :disabled="!probes.length"
+            :disabled="!targets.length || !Object.keys(patch).length"
             @click="handleSaveRuntime"
           >
             应用参数
@@ -484,32 +465,28 @@ async function handleSaveClash() {
         </header>
 
         <div class="fleet-settings">
-          <div class="fleet-setting-row">
-            <span>1 分钟自动采样</span>
-            <el-switch v-model="runtimeForm.autoProbe" />
-          </div>
-          <div class="fleet-setting-row">
-            <span>上报本机公网 IP 与运营商</span>
-            <el-switch v-model="runtimeForm.reportPublicIp" />
-          </div>
-          <div class="fleet-setting-row">
-            <span>允许 Clash / Mihomo 联动</span>
-            <el-switch v-model="runtimeForm.allowClash" />
-          </div>
-          <div class="fleet-setting-row">
+          <label v-for="field in runtimeFields" :key="field.key" class="fleet-setting-row">
+            <span>{{ field.label }}</span>
+            <select v-model="runtimeForm[field.key]" class="fleet-select" :disabled="savingRuntime">
+              <option :value="null">{{ unchanged(field.key) }}</option>
+              <option :value="true">开启</option>
+              <option :value="false">关闭</option>
+            </select>
+          </label>
+          <label class="fleet-setting-row">
             <span>并发探测线程数</span>
-            <div class="fleet-seg">
-              <button
-                v-for="n in [2, 4, 6, 8]"
-                :key="n"
-                type="button"
-                class="fleet-seg-btn mono"
-                :class="{ 'is-active': runtimeForm.concurrency === n }"
-                @click="runtimeForm.concurrency = n"
-              >
-                {{ n }}
-              </button>
-            </div>
+            <select v-model="runtimeForm.concurrency" class="fleet-select" :disabled="savingRuntime">
+              <option :value="null">
+                {{ commonConcurrency === null && targets.length ? "保持原样（设备设置不同）" : commonConcurrency === null ? "保持原样" : `保持原样（当前 ${commonConcurrency}）` }}
+              </option>
+              <option v-for="n in 8" :key="n" :value="n">{{ n }}</option>
+            </select>
+          </label>
+        </div>
+        <div v-if="runtimeResults.length" class="fleet-result-list" aria-live="polite">
+          <div v-for="r in runtimeResults" :key="r.probeId" class="fleet-result-chip" :class="r.ok ? 'is-ok' : 'is-err'">
+            <strong>{{ r.probeName || `设备 #${r.probeId}` }}</strong>
+            <span>{{ resultText(r) }}</span>
           </div>
         </div>
       </section>
@@ -525,7 +502,7 @@ async function handleSaveClash() {
             variant="ghost"
             size="sm"
             :loading="savingClash"
-            :disabled="!onlineProbes.length"
+            :disabled="!targets.length || !(clashForm.clashApi.trim() || clashForm.clashSecret.trim())"
             @click="handleSaveClash"
           >
             下发设置
@@ -535,16 +512,24 @@ async function handleSaveClash() {
         <div class="fleet-clash-grid">
           <el-input
             v-model="clashForm.clashApi"
-            placeholder="http://127.0.0.1:9090"
+            :disabled="savingClash"
+            placeholder="API 地址（留空不变）"
             clearable
           />
           <el-input
             v-model="clashForm.clashSecret"
+            :disabled="savingClash"
             type="password"
             show-password
             placeholder="API Secret（留空不变）"
             clearable
           />
+        </div>
+        <div v-if="clashResults.length" class="fleet-result-list" aria-live="polite">
+          <div v-for="r in clashResults" :key="r.probeId" class="fleet-result-chip" :class="r.ok ? 'is-ok' : 'is-err'">
+            <strong>{{ r.probeName || `设备 #${r.probeId}` }}</strong>
+            <span>{{ resultText(r) }}</span>
+          </div>
         </div>
       </section>
     </div>
@@ -642,6 +627,7 @@ async function handleSaveClash() {
   display: grid;
   gap: 3px;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .fleet-node-title {
@@ -789,31 +775,19 @@ async function handleSaveClash() {
   border-bottom: none;
 }
 
-.fleet-seg {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px;
-  border-radius: 999px;
-  background: var(--c-surface-2);
+.fleet-select {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 3px 8px;
+  border: 1px solid var(--c-line);
+  border-radius: 6px;
+  color: var(--c-ink);
+  background: var(--c-surface);
 }
-
-.fleet-seg-btn {
-  min-width: 34px;
-  height: 26px;
-  border: none;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--c-muted);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 140ms ease, color 140ms ease;
-}
-
-.fleet-seg-btn.is-active {
-  background: var(--c-ink);
-  color: var(--c-surface);
+.fleet-select:focus-visible {
+  outline: 2px solid var(--c-focus);
+  outline-offset: 2px;
 }
 
 .fleet-clash-grid {
@@ -832,6 +806,11 @@ async function handleSaveClash() {
 }
 
 @media (max-width: 560px) {
+  .fleet-setting-row {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 6px;
+  }
   .fleet-url-row,
   .fleet-clash-grid {
     grid-template-columns: 1fr;

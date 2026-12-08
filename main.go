@@ -6,8 +6,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -17,6 +19,7 @@ import (
 	"ppeelink/routers"
 	"ppeelink/settings"
 	"ppeelink/utils"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -107,15 +110,29 @@ func main() {
 	}
 	// 命令行参数选择
 	settingCmd := flag.NewFlagSet("setting", flag.ExitOnError)
-	var username, password string
+	var username, password, passwordFile string
 	settingCmd.StringVar(&username, "username", "", "设置账号")
-	settingCmd.StringVar(&password, "password", "", "设置密码")
+	settingCmd.StringVar(&password, "password", "", "设置密码（旧参数，建议使用 -password-file）")
+	settingCmd.StringVar(&passwordFile, "password-file", "", "从私有文件读取新密码，- 表示标准输入")
 	settingCmd.IntVar(&port, "port", 8000, "修改端口")
 	switch args[1] {
 	// 解析setting命令标志
 	case "setting":
 		settingCmd.Parse(args[2:])
-		settings.ResetUser(username, password)
+		if passwordFile != "" {
+			if password != "" {
+				log.Fatal("不能同时使用 -password 和 -password-file")
+			}
+			var err error
+			password, err = readAdminPassword(passwordFile)
+			if err != nil {
+				log.Fatal(err)
+			}
+		}
+		if err := settings.ResetUser(username, password); err != nil {
+			log.Fatal(err)
+		}
+		log.Println("指定管理员的凭据已更新，其他账户未改动")
 		return
 	case "probe-add":
 		runProbeAdd(args[2:])
@@ -132,6 +149,27 @@ func main() {
 	}
 }
 
+func readAdminPassword(path string) (string, error) {
+	var src io.Reader = os.Stdin
+	if path != "-" {
+		file, err := os.Open(path)
+		if err != nil {
+			return "", errors.New("无法打开新密码文件")
+		}
+		defer file.Close()
+		info, err := file.Stat()
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+			return "", errors.New("新密码文件必须是普通文件，禁止组或其他用户访问")
+		}
+		src = file
+	}
+	raw, err := io.ReadAll(io.LimitReader(src, 256))
+	if err != nil || len(raw) >= 256 {
+		return "", errors.New("无法读取新密码")
+	}
+	return strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r"), nil
+}
+
 func Run(port int) {
 	// 加载 JWT 密钥（必须在配置初始化之后，避免读到空密钥）
 	middlewares.InitSecret()
@@ -139,7 +177,8 @@ func Run(port int) {
 		gin.SetMode(gin.ReleaseMode)
 	}
 	// 初始化gin框架
-	r := gin.Default()
+	r := gin.New()
+	r.Use(middlewares.AccessLog(log.Default()), middlewares.SafeRecovery(log.Default()))
 	// Do not trust arbitrary X-Forwarded-For by default. Operators behind a
 	// reverse proxy can explicitly set SUBLINKX_TRUSTED_PROXIES to a
 	// comma-separated list of proxy IPs/CIDRs.
@@ -227,11 +266,21 @@ func Run(port int) {
 		Updates(map[string]any{"ssh_host": "", "ssh_port": 22, "ssh_user": "", "ssh_password_enc": ""}).Error
 	// 启动后台定时测活任务 (Cron)
 	cronScheduler := StartCronTasks()
-	api.StartLocalProxy()        // 有本机自建服务器时启动 xray 同步
+	api.StartLocalProxy()         // 有本机自建服务器时启动 xray 同步
 	api.StartUserProbeScheduler() // 用户 Agent 1 分钟定时曲线采样 + 7 天历史清理
 
+	bind := strings.TrimSpace(os.Getenv("PPEELINK_BIND_ADDR"))
+	if bind == "" {
+		bind = strings.TrimSpace(models.ReadConfig().BindAddress)
+	}
+	if bind == "" {
+		bind = "0.0.0.0"
+	} // preserve an existing installation without a bind setting
+	if net.ParseIP(bind) == nil {
+		log.Fatal("面板监听地址必须是明确的 IPv4 或 IPv6 地址")
+	}
 	srv := &http.Server{
-		Addr:              fmt.Sprintf("0.0.0.0:%d", port),
+		Addr:              net.JoinHostPort(bind, strconv.Itoa(port)),
 		Handler:           r,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,

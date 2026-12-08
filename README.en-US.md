@@ -52,7 +52,7 @@ cd webs && pnpm install && pnpm build && cd ..
 # 2. Build panel binary (with_utls & with_quic required)
 go build -tags "with_utls with_quic" -ldflags="-w -s" -o ppeelink .
 
-# 3. Run (default port 8000, default login admin / 123456)
+# 3. Run (new installs listen on 127.0.0.1:8000; privately read ./db/initial-admin-password)
 ./ppeelink
 ```
 

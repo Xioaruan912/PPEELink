@@ -66,7 +66,7 @@ func currentMonitor(c *gin.Context) (*models.Monitor, bool) {
 
 func monitorInstallCommand(c *gin.Context, token string) string {
 	panel := strings.TrimSuffix(baseURL(c), "/")
-	return fmt.Sprintf("curl -fsSL -H 'Authorization: Monitor %s' '%s/api/v1/monitor/install.sh' | sh", token, panel)
+	return installerCommand(panel, token, "Monitor", "/api/v1/monitor/install.sh")
 }
 
 func monitorOnline(monitor models.Monitor, now time.Time) bool {
@@ -480,7 +480,12 @@ func MonitorInstallScript(c *gin.Context) {
 	auth := strings.TrimSpace(c.GetHeader("Authorization"))
 	token := strings.TrimSpace(strings.TrimPrefix(auth, "Monitor "))
 	panel := strings.TrimSuffix(baseURL(c), "/")
-	script := agentInstallScript(panel, token, "monitor")
+	script, err := signedAgentInstaller(panel, token, "monitor")
+	if err != nil {
+		c.String(http.StatusServiceUnavailable, "%s", err.Error())
+		return
+	}
+	c.Header("Cache-Control", "no-store")
 	c.Header("Content-Type", "text/x-shellscript; charset=utf-8")
 	c.String(200, script)
 }

@@ -100,8 +100,8 @@ GOOS=linux GOARCH=amd64 go build \
    - 推荐安装目录 `/usr/local/bin/ppeelink/`，创建 `/etc/systemd/system/ppeelink.service`，设置 `WorkingDirectory=/usr/local/bin/ppeelink`、`ExecStart=/usr/local/bin/ppeelink/ppeelink run -port <PORT>`、`Restart=on-failure`。
    - 执行 `systemctl daemon-reload && systemctl enable --now ppeelink.service`，随后用 `systemctl is-active ppeelink.service` 与 `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:<PORT>/` 验证返回 `active` 且 `200`。
 5. **交付与安全提醒**：
-   - 告知用户访问地址与默认初始账号 `admin / 123456`（首次登录会强制修改密码；也可通过 `./ppeelink setting -username admin -password <新密码>` 预先修改）。
-   - 提醒放行对应端口防火墙；公网使用强烈建议前置 Caddy / Nginx 启用 HTTPS（并确保 WebSocket 路径透传，供 WebShell 与 Agent 反向连接正常通信）。
+   - 告知用户本机访问地址和管理员名 `admin`。在服务器私有终端读取 `db/initial-admin-password`（不要粘贴到共享对话）；首次登录须改密。恢复现有管理员可用 `./ppeelink setting -username admin -password-file <权限为 0600 的文件>`。
+   - 新安装只监听回环，初始化完成后再通过 Caddy / Nginx 对外提供 HTTPS（保留 WebSocket 代理）；不要直接公开初始化端口。
 
 ---
 

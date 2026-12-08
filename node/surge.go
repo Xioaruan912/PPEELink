@@ -2,9 +2,7 @@ package node
 
 import (
 	"fmt"
-	"io"
 	"log"
-	"os"
 	"ppeelink/certpin"
 	"regexp"
 	"strings"
@@ -159,31 +157,16 @@ func EncodeSurgeWithFlags(urls []string, flags map[string]NodeFlags, sqlconfig S
 			proxys = append(proxys, tuicproxy)
 		}
 	}
-	return DecodeSurge(proxys, groups, sqlconfig.Surge)
+	return decodeSurge(proxys, groups, sqlconfig.Surge, sqlconfig.TemplateData)
 }
 func DecodeSurge(proxys, groups []string, file string) (string, error) {
-	var surge []byte
-	var err error
-	if strings.Contains(file, "://") {
-		resp, err := remoteFetchClient.Get(file)
-		if err != nil {
-			log.Println("http.Get error", err)
-			return "", err
-		}
-		defer resp.Body.Close()
-		surge, err = io.ReadAll(resp.Body)
-		if err != nil {
-			log.Printf("error: %v", err)
-			return "", err
-		}
-	} else {
-		surge, err = os.ReadFile(file)
-		if err != nil {
-			log.Println(err)
-			return "", err
-		}
+	return decodeSurge(proxys, groups, file, nil)
+}
+func decodeSurge(proxys, groups []string, file string, prepared []byte) (string, error) {
+	surge, err := templateData(file, prepared)
+	if err != nil {
+		return "", err
 	}
-
 	raw := string(surge)
 	proxyPart := replaceSurgeSection(raw, "Proxy", strings.Join(proxys, "\n"))
 	groupPart := transformSurgeSection(proxyPart, "Proxy Group", func(body string) string {

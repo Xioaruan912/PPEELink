@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 import QrcodeVue from "qrcode.vue";
 import CompatibilityReport from "./CompatibilityReport.vue";
+import ImportDiagnostic from "./ImportDiagnostic.vue";
 import type { CompatibilityData } from "./compatibility";
 import { UiButton } from "@/ui";
 import SecretLink from "@/views/subcription/subs/SecretLink.vue";
@@ -13,6 +14,7 @@ const props = defineProps<{
   /** 切换订阅时重置为默认客户端 */
   resetKey?: string | number;
   subscriptionId?: number;
+  diagnosticSubscriptionId?: number;
   compatibility?: CompatibilityData;
 }>();
 defineSlots<{
@@ -80,6 +82,8 @@ const catalog = [
   },
 ];
 const selected = ref("clash");
+const diagnosticId = computed(() => props.diagnosticSubscriptionId || props.subscriptionId || 0);
+const diagnosticActive = ref(false);
 const clients = computed(() => {
   const known = catalog.filter((c) => props.links[c.key]);
   const extra = Object.keys(props.links)
@@ -107,6 +111,9 @@ watch(
   () => props.resetKey,
   () => (selected.value = "clash")
 );
+watch([diagnosticId, () => current.value?.link], () => {
+  diagnosticActive.value = false;
+});
 function openUrl(url: string) {
   window.location.href = url;
 }
@@ -134,7 +141,7 @@ function openUrl(url: string) {
     </div>
     <Transition name="detail" mode="out-in">
       <section
-        v-if="current"
+        v-if="current && !diagnosticActive"
         :key="current.key"
         class="client-detail"
         aria-live="polite"
@@ -167,6 +174,14 @@ function openUrl(url: string) {
         </div>
       </section>
     </Transition>
+    <ImportDiagnostic
+      v-if="diagnosticId > 0 && current"
+      :key="`${diagnosticId}:${current.key}:${current.link}`"
+      :subscription-id="diagnosticId"
+      :client="current.key"
+      :link="current.link"
+      @active-change="diagnosticActive = $event"
+    />
     <CompatibilityReport
       v-if="(subscriptionId || compatibility) && current"
       :subscription-id="subscriptionId"

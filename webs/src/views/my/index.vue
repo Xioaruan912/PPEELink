@@ -136,6 +136,7 @@ onMounted(load);
           :links="active.links"
           :imports="active.imports"
           :reset-key="active.id"
+          :diagnostic-subscription-id="active.id > 0 ? active.id : undefined"
           :compatibility="active.compatibility"
         />
       </section>

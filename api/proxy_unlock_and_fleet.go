@@ -676,127 +676,154 @@ func ProxyServerSavePolicy(c *gin.Context) {
 	})
 }
 
-// ProbePushConfig 一键向指定或全部在线用户 Agent 下发面板地址迁移或隐私/Clash 运行参数。
+// ProbePushConfig applies only explicit fields to an explicit device snapshot.
 func ProbePushConfig(c *gin.Context) {
 	var req struct {
-		ProbeIDs       []uint `json:"probeIds"`
-		PanelURL       string `json:"panelUrl"`
-		Concurrency    int    `json:"concurrency"`
-		ReportPublicIP *bool  `json:"reportPublicIp"`
-		AllowClash     *bool  `json:"allowClash"`
-		ClashAPI       string `json:"clashApi"`
-		ClashSecret    string `json:"clashSecret"`
+		ProbeIDs  []uint `json:"probeIds"`
+		AutoProbe *bool  `json:"autoProbe"`
+		userAgentConfigPatchDTO
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(400, gin.H{"code": "40000", "msg": "参数错误"})
+	if err := c.ShouldBindJSON(&req); err != nil || len(req.ProbeIDs) == 0 {
+		c.JSON(400, gin.H{"code": "40000", "msg": "请选择至少一台用户 Agent"})
 		return
 	}
-	if req.PanelURL != "" {
-		clean := strings.TrimRight(strings.TrimSpace(req.PanelURL), "/")
-		u, err := url.Parse(clean)
+	ids := make([]uint, 0, len(req.ProbeIDs))
+	seen := make(map[uint]bool, len(req.ProbeIDs))
+	for _, id := range req.ProbeIDs {
+		if id == 0 {
+			c.JSON(400, gin.H{"code": "40000", "msg": "设备 ID 无效"})
+			return
+		}
+		if !seen[id] {
+			ids = append(ids, id)
+			seen[id] = true
+		}
+	}
+	patch := req.userAgentConfigPatchDTO
+	patch.PanelURL = strings.TrimRight(strings.TrimSpace(patch.PanelURL), "/")
+	if patch.PanelURL != "" {
+		u, err := url.Parse(patch.PanelURL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			c.JSON(400, gin.H{"code": "40000", "msg": "新面板地址格式无效"})
 			return
 		}
-		req.PanelURL = clean
 	}
+	if patch.Concurrency < 0 || patch.Concurrency > 8 {
+		c.JSON(400, gin.H{"code": "40000", "msg": "并发数必须介于 1 和 8"})
+		return
+	}
+	patch.ClashAPI = strings.TrimSpace(patch.ClashAPI)
+	patch.ClashSecret = strings.TrimSpace(patch.ClashSecret)
 
-	var probes []models.Probe
-	q := models.DB.Where("enabled = ?", true)
-	if len(req.ProbeIDs) > 0 {
-		q = q.Where("id IN ?", req.ProbeIDs)
-	}
-	if err := q.Find(&probes).Error; err != nil {
-		c.JSON(500, gin.H{"code": "50000", "msg": "读取用户 Agent 失败"})
+	deviceChanges := patch.PanelURL != "" || patch.Concurrency != 0 ||
+		patch.ReportPublicIP != nil || patch.AllowClash != nil || patch.ClashAPI != "" || patch.ClashSecret != ""
+	if req.AutoProbe == nil && !deviceChanges {
+		c.JSON(400, gin.H{"code": "40000", "msg": "没有要下发的更改"})
 		return
 	}
 
-	dbUpdates := map[string]any{}
-	if req.ReportPublicIP != nil {
-		dbUpdates["report_public_ip"] = *req.ReportPublicIP
+	var probes []models.Probe
+	if err := models.DB.Where("id IN ?", ids).Find(&probes).Error; err != nil {
+		c.JSON(500, gin.H{"code": "50000", "msg": "读取用户 Agent 失败"})
+		return
 	}
-	if req.AllowClash != nil {
-		dbUpdates["allow_clash"] = *req.AllowClash
-	}
-	if req.Concurrency >= 1 && req.Concurrency <= 8 {
-		dbUpdates["concurrency"] = req.Concurrency
-	}
-	if strings.TrimSpace(req.ClashAPI) != "" {
-		dbUpdates["clash_api"] = strings.TrimSpace(req.ClashAPI)
-	}
-	if strings.TrimSpace(req.ClashSecret) != "" {
-		dbUpdates["clash_secret"] = strings.TrimSpace(req.ClashSecret)
-	}
-	if len(dbUpdates) > 0 && len(probes) > 0 {
-		ids := make([]uint, 0, len(probes))
-		for _, p := range probes {
-			ids = append(ids, p.ID)
-		}
-		_ = models.DB.Model(&models.Probe{}).Where("id IN ?", ids).Updates(dbUpdates).Error
+	probeByID := make(map[uint]models.Probe, len(probes))
+	for _, p := range probes {
+		probeByID[p.ID] = p
 	}
 
-	patch := &userAgentConfigPatchDTO{
-		PanelURL:       req.PanelURL,
-		Concurrency:    req.Concurrency,
-		ReportPublicIP: req.ReportPublicIP,
-		AllowClash:     req.AllowClash,
-		ClashAPI:       strings.TrimSpace(req.ClashAPI),
-		ClashSecret:    strings.TrimSpace(req.ClashSecret),
+	dbUpdates := map[string]any{}
+	if req.AutoProbe != nil {
+		dbUpdates["auto_probe"] = *req.AutoProbe
+	}
+	if patch.ReportPublicIP != nil {
+		dbUpdates["report_public_ip"] = *patch.ReportPublicIP
+	}
+	if patch.AllowClash != nil {
+		dbUpdates["allow_clash"] = *patch.AllowClash
+	}
+	if patch.Concurrency != 0 {
+		dbUpdates["concurrency"] = patch.Concurrency
+	}
+	if patch.ClashAPI != "" {
+		dbUpdates["clash_api"] = patch.ClashAPI
+	}
+	if patch.ClashSecret != "" {
+		dbUpdates["clash_secret"] = patch.ClashSecret
 	}
 
 	type pushOutcome struct {
 		ProbeID   uint   `json:"probeId"`
 		ProbeName string `json:"probeName"`
 		OK        bool   `json:"ok"`
+		Saved     bool   `json:"saved"`
+		Status    string `json:"status"`
 		Message   string `json:"message"`
 	}
-	outcomes := make([]pushOutcome, len(probes))
+	outcomes := make([]pushOutcome, len(ids))
 	var wg sync.WaitGroup
-	for i := range probes {
-		p := probes[i]
-		outcomes[i] = pushOutcome{ProbeID: p.ID, ProbeName: p.Name}
+	for idx, id := range ids {
+		out := &outcomes[idx]
+		p, found := probeByID[id]
+		out.ProbeID, out.ProbeName = id, p.Name
+		if !found || !p.Enabled {
+			out.Status, out.Message = "unavailable", "设备已停用或移除，未更改"
+			continue
+		}
 		if !isProbeRecentlyOnline(&p) {
-			outcomes[i].Message = "离线（已保存配置）"
+			out.Status, out.Message = "offline", "设备已离线，未更改"
+			continue
+		}
+		if len(dbUpdates) > 0 {
+			result := models.DB.Model(&models.Probe{}).Where("id = ? AND enabled = ?", id, true).Updates(dbUpdates)
+			if result.Error != nil || result.RowsAffected != 1 {
+				out.Status, out.Message = "save-failed", "面板保存失败，未下发"
+				continue
+			}
+			out.Saved = true
+		}
+		if !deviceChanges {
+			out.OK, out.Status, out.Message = true, "saved", "已保存至面板（定时采样设置）"
 			continue
 		}
 		wg.Add(1)
-		go func(idx int, pr models.Probe) {
+		go func() {
 			defer wg.Done()
-			jobID, doneCh, ok := probeHub.dispatchJob(pr.ID, queuedProbeJob{
-				Action: "set-config",
-				Config: patch,
-			}, true)
+			jobID, doneCh, ok := probeHub.dispatchJob(id, queuedProbeJob{Action: "set-config", Config: &patch}, true)
 			if !ok {
-				outcomes[idx].Message = "设备繁忙"
+				out.Status, out.Message = "busy", "设备繁忙，未下发"
 				return
 			}
 			defer probeHub.cleanupDone(jobID)
 			select {
-			case out := <-doneCh:
-				outcomes[idx].OK = out.OK
-				if out.OK {
-					outcomes[idx].Message = "已实时下发生效"
+			case ack := <-doneCh:
+				out.OK = ack.OK
+				if ack.OK {
+					out.Status, out.Message = "acknowledged", "设备已确认应用"
 				} else {
-					outcomes[idx].Message = out.Error
+					out.Status, out.Message = "failed", "设备未能应用"
+					if ack.Error != "" {
+						out.Message += "：" + ack.Error
+					}
 				}
 			case <-time.After(15 * time.Second):
-				outcomes[idx].Message = "超时（需用户 Agent v1.8+）"
+				out.Status, out.Message = "unconfirmed", "未收到设备确认"
 			case <-c.Request.Context().Done():
-				outcomes[idx].Message = "已取消"
+				out.Status, out.Message = "unconfirmed", "请求已中断，设备应用结果未确认"
 			}
-		}(i, p)
+		}()
 	}
 	wg.Wait()
 
 	okCount := 0
-	for _, o := range outcomes {
-		if o.OK {
+	for _, out := range outcomes {
+		if out.OK {
 			okCount++
 		}
 	}
 	c.JSON(200, gin.H{
 		"code": "00000",
 		"data": gin.H{"results": outcomes, "okCount": okCount, "total": len(outcomes)},
-		"msg":  fmt.Sprintf("已向 %d/%d 台在线用户 Agent 下发配置", okCount, len(outcomes)),
+		"msg":  fmt.Sprintf("已完成 %d/%d 台设备", okCount, len(outcomes)),
 	})
 }

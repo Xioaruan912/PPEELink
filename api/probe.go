@@ -103,16 +103,18 @@ type jobOutcome struct {
 // userProbeHub coordinates on-demand test/update/uninstall dispatches to connected User Agents.
 // When idle, User Agents receive no jobs and send zero traffic to proxy nodes.
 type userProbeHub struct {
-	mu      sync.Mutex
-	waiters map[uint]chan queuedProbeJob
-	pending map[uint][]queuedProbeJob
-	done    map[string]chan jobOutcome
+	mu           sync.Mutex
+	waiters      map[uint]chan queuedProbeJob
+	pending      map[uint][]queuedProbeJob
+	done         map[string]chan jobOutcome
+	configOwners map[string]uint // set-config acknowledgements are device-scoped
 }
 
 var probeHub = &userProbeHub{
-	waiters: map[uint]chan queuedProbeJob{},
-	pending: map[uint][]queuedProbeJob{},
-	done:    map[string]chan jobOutcome{},
+	waiters:      map[uint]chan queuedProbeJob{},
+	pending:      map[uint][]queuedProbeJob{},
+	done:         map[string]chan jobOutcome{},
+	configOwners: map[string]uint{},
 }
 
 func (h *userProbeHub) register(probeID uint) chan queuedProbeJob {
@@ -159,6 +161,12 @@ func (h *userProbeHub) dispatchJob(probeID uint, job queuedProbeJob, allowQueue 
 	job.ID = jobID
 
 	h.mu.Lock()
+	if job.Action == "set-config" {
+		if h.configOwners == nil {
+			h.configOwners = make(map[string]uint)
+		}
+		h.configOwners[jobID] = probeID
+	}
 	ch, waiting := h.waiters[probeID]
 	if waiting {
 		delete(h.waiters, probeID)
@@ -175,6 +183,7 @@ func (h *userProbeHub) dispatchJob(probeID uint, job queuedProbeJob, allowQueue 
 				return jobID, doneCh, true
 			}
 			delete(h.done, jobID)
+			delete(h.configOwners, jobID)
 			h.mu.Unlock()
 			return "", nil, false
 		}
@@ -185,6 +194,7 @@ func (h *userProbeHub) dispatchJob(probeID uint, job queuedProbeJob, allowQueue 
 		h.mu.Unlock()
 		return jobID, doneCh, true
 	}
+	delete(h.configOwners, jobID)
 	h.mu.Unlock()
 	return "", nil, false
 }
@@ -198,13 +208,22 @@ func (h *userProbeHub) complete(jobID string) {
 }
 
 func (h *userProbeHub) completeWith(jobID string, outcome jobOutcome) {
+	h.completeFor(0, jobID, outcome)
+}
+
+func (h *userProbeHub) completeFor(probeID uint, jobID string, outcome jobOutcome) {
 	if jobID == "" {
 		return
 	}
 	h.mu.Lock()
+	if owner, bound := h.configOwners[jobID]; bound && probeID != owner {
+		h.mu.Unlock()
+		return
+	}
 	ch, ok := h.done[jobID]
 	if ok {
 		delete(h.done, jobID)
+		delete(h.configOwners, jobID)
 	}
 	h.mu.Unlock()
 	if ok {
@@ -219,6 +238,7 @@ func (h *userProbeHub) completeWith(jobID string, outcome jobOutcome) {
 func (h *userProbeHub) cleanupDone(jobID string) {
 	h.mu.Lock()
 	delete(h.done, jobID)
+	delete(h.configOwners, jobID)
 	h.mu.Unlock()
 }
 
@@ -356,6 +376,7 @@ func ProbeList(c *gin.Context) {
 			"online": online, "lastSeenAt": p.LastSeenAt, "version": p.Version,
 			"latestVersion":   latestUserAgentVersion,
 			"updateAvailable": isOlderAgentVersion(p.Version, latestUserAgentVersion),
+			"upgradeReceipt":  probeUpgrades.get(p.ID, now),
 		})
 	}
 	c.JSON(200, gin.H{"code": "00000", "data": items, "msg": "用户 Agent 列表"})
@@ -413,6 +434,7 @@ func ProbeDelete(c *gin.Context) {
 		c.JSON(500, gin.H{"code": "50000", "msg": "删除失败"})
 		return
 	}
+	probeUpgrades.forget(req.ID)
 	InvalidateOverview()
 	msg := "已从面板移除"
 	if uninstalled {
@@ -435,29 +457,29 @@ func ProbeUpdate(c *gin.Context) {
 		c.JSON(404, gin.H{"code": "40400", "msg": "用户 Agent 不存在"})
 		return
 	}
-	jobID, doneCh, ok := probeHub.dispatchAction(req.ID, "update", nil, isProbeRecentlyOnline(&probe))
-	if !ok {
-		c.JSON(400, gin.H{"code": "40000", "msg": "该用户 Agent 当前离线，无法远程更新"})
+	if !probe.Enabled || !isProbeRecentlyOnline(&probe) {
+		c.JSON(400, gin.H{"code": "40000", "msg": "该用户 Agent 当前离线或已停用，无法远程更新"})
 		return
 	}
-	defer probeHub.cleanupDone(jobID)
-	select {
-	case res := <-doneCh:
-		if !res.OK {
-			c.JSON(500, gin.H{"code": "50000", "msg": "更新失败: " + res.Error})
-			return
-		}
-		c.JSON(200, gin.H{"code": "00000", "msg": "已下发更新，用户 Agent 正在静默重启升级至 v" + latestUserAgentVersion})
-	case <-time.After(15 * time.Second):
-		c.JSON(200, gin.H{"code": "00000", "msg": "已下发更新指令，请稍候刷新查看新版本"})
-	case <-c.Request.Context().Done():
+	jobID := newProbeJobID()
+	receipt, started := probeUpgrades.begin(req.ID, jobID, probe.Version, time.Now())
+	if !started {
+		c.JSON(200, gin.H{"code": "00000", "data": receipt, "msg": "已有升级请求，等待设备回报"})
 		return
 	}
+	if _, _, ok := probeHub.dispatchJob(req.ID, queuedProbeJob{ID: jobID, Action: "update"}, true); !ok {
+		probeUpgrades.discard(req.ID, jobID)
+		c.JSON(409, gin.H{"code": "40900", "msg": "设备繁忙，升级请求未下发"})
+		return
+	}
+	probeHub.cleanupDone(jobID) // Update completion is tracked by delivery and a later version report.
+	c.JSON(200, gin.H{"code": "00000", "data": receipt, "msg": "升级请求已受理，等待设备回报"})
 }
 
 // ProbeAck 用户 Agent 回报 update / uninstall 指令确认。
 func ProbeAck(c *gin.Context) {
-	if _, ok := currentProbe(c); !ok {
+	probe, ok := currentProbe(c)
+	if !ok {
 		return
 	}
 	var req struct {
@@ -470,7 +492,12 @@ func ProbeAck(c *gin.Context) {
 		c.JSON(400, gin.H{"code": "40000", "msg": "格式错误"})
 		return
 	}
-	probeHub.completeWith(req.JobID, jobOutcome{OK: req.OK, Error: req.Error})
+	outcome := jobOutcome{OK: req.OK, Error: req.Error}
+	if req.Action == "update" {
+		probeUpgrades.acknowledge(probe.ID, req.JobID, outcome, time.Now())
+	} else {
+		probeHub.completeFor(probe.ID, req.JobID, outcome)
+	}
 	c.JSON(200, gin.H{"code": "00000", "msg": "ok"})
 }
 
@@ -543,13 +570,18 @@ func ProbeBinary(c *gin.Context) {
 
 // ProbeWait 长轮询等待管理端触发按需实测任务（空闲时不返回节点、不发包）。
 func ProbeWait(c *gin.Context) {
+	receivedAt := time.Now()
 	probe, ok := currentProbe(c)
 	if !ok {
 		return
 	}
 	updates := map[string]any{"last_seen_at": time.Now()}
-	if v := strings.TrimSpace(c.Query("version")); v != "" && len(v) <= 32 {
-		updates["version"] = v
+	version := strings.TrimSpace(c.Query("version"))
+	if len(version) > 32 {
+		version = ""
+	}
+	if version != "" {
+		updates["version"] = version
 	}
 	if v6 := strings.TrimSpace(c.Query("hasIpv6")); v6 == "1" || v6 == "0" {
 		b := v6 == "1"
@@ -570,7 +602,9 @@ func ProbeWait(c *gin.Context) {
 	if pubIP != "" && len(pubIP) <= 64 {
 		updates["public_ip"] = pubIP
 	}
-	models.DB.Model(probe).Updates(updates)
+	if result := models.DB.Model(probe).Updates(updates); result.Error == nil && result.RowsAffected == 1 && version != "" {
+		probeUpgrades.observeVersion(probe.ID, version, receivedAt)
+	}
 	if _, hasISP := updates["isp"]; !hasISP && strings.TrimSpace(probe.ISP) == "" && pubIP != "" {
 		go enrichProbeISPAsync(probe.ID, pubIP)
 	}
@@ -595,6 +629,10 @@ func ProbeWait(c *gin.Context) {
 	select {
 	case job := <-ch:
 		act := job.Action
+		if act == "update" && !probeUpgrades.deliver(probe.ID, job.ID, time.Now()) {
+			c.JSON(200, gin.H{"code": "00000", "data": gin.H{"jobId": "", "action": "", "nodes": []probeNode{}}, "msg": "idle"})
+			return
+		}
 		if act == "" {
 			act = "probe"
 		}

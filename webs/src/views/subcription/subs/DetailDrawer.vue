@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import ArtifactHistory from "./ArtifactHistory.vue";
 import { Search } from "@element-plus/icons-vue";
 import {
   UiDrawer,
@@ -34,6 +35,7 @@ const sections = [
   { label: "节点清单", value: "nodes" },
   { label: "模板与协议", value: "config" },
   { label: "有效期", value: "expire" },
+  { label: "下发版本", value: "history" },
 ] as const;
 
 const nodeQuery = ref("");
@@ -384,6 +386,8 @@ function applyExpirePreset(days: number) {
         </dl>
       </section>
 
+      <ArtifactHistory v-if="detailSection === 'history'" :id="drawerSub.ID" />
+
       <!-- Section 3: Expiry Settings -->
       <section v-if="detailSection === 'expire'" class="detail-panel">
         <div class="expire-card">
@@ -525,6 +529,8 @@ function applyExpirePreset(days: number) {
 
 /* Tabs */
 .detail-tabs {
+  flex-wrap: wrap;
+  row-gap: 6px;
   display: flex;
   align-items: center;
   gap: 24px;

@@ -18,6 +18,10 @@ func CleanupMaintenance(now time.Time) {
 		run  func() (int64, error)
 	}
 	jobs := []job{
+		{"panel_sessions", func() (int64, error) {
+			tx := DB.Where("expires_at <= ?", now).Delete(&PanelSession{})
+			return tx.RowsAffected, tx.Error
+		}},
 		{"node_health_events", func() (int64, error) {
 			tx := DB.Where("created_at < ?", before).Delete(&NodeHealthEvent{})
 			return tx.RowsAffected, tx.Error

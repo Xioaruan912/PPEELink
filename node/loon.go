@@ -2,9 +2,7 @@ package node
 
 import (
 	"fmt"
-	"io"
 	"log"
-	"os"
 	"ppeelink/certpin"
 	"regexp"
 	"strings"
@@ -161,31 +159,18 @@ func EncodeLoonWithFlags(urls []string, flags map[string]NodeFlags, sqlconfig Sq
 			continue
 		}
 	}
-	return DecodeLoon(proxys, sqlconfig.Loon)
+	return decodeLoon(proxys, sqlconfig.Loon, sqlconfig.TemplateData)
 }
 
 // DecodeLoon 读取 Loon 模板（本地文件或 URL），将 [Proxy] 段替换为生成的节点。
 func DecodeLoon(proxys []string, file string) (string, error) {
-	var raw []byte
-	var err error
-	if strings.Contains(file, "://") {
-		resp, err := remoteFetchClient.Get(file)
-		if err != nil {
-			log.Println("http.Get error", err)
-			return "", err
-		}
-		defer resp.Body.Close()
-		raw, err = io.ReadAll(resp.Body)
-		if err != nil {
-			return "", err
-		}
-	} else {
-		raw, err = os.ReadFile(file)
-		if err != nil {
-			return "", err
-		}
+	return decodeLoon(proxys, file, nil)
+}
+func decodeLoon(proxys []string, file string, prepared []byte) (string, error) {
+	raw, err := templateData(file, prepared)
+	if err != nil {
+		return "", err
 	}
-
 	return replaceLoonSection(string(raw), "Proxy", strings.Join(proxys, "\n")), nil
 }
 

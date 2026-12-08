@@ -26,7 +26,7 @@ func AuditTrail(c *gin.Context) {
 		c.Next()
 		return
 	}
-	path := c.Request.URL.Path
+	path := accessRoute(c)
 	if strings.HasPrefix(path, "/static/") {
 		c.Next()
 		return
@@ -42,6 +42,10 @@ func AuditTrail(c *gin.Context) {
 	}
 	authType, _ := c.Get("authType")
 	authText, _ := authType.(string)
-	entry := models.AuditLog{Actor: actorText, AuthType: authText, IP: c.ClientIP(), Method: method, Path: path, Status: c.Writer.Status(), Action: auditAction(method, path), CreatedAt: time.Now()}
+	clientIP := ""
+	if path != "/api/v1/subcription/import-diagnostic" {
+		clientIP = c.ClientIP()
+	}
+	entry := models.AuditLog{Actor: actorText, AuthType: authText, IP: clientIP, Method: method, Path: path, Status: c.Writer.Status(), Action: auditAction(method, path), CreatedAt: time.Now()}
 	_ = models.DB.Create(&entry).Error
 }

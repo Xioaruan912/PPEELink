@@ -67,7 +67,7 @@ systemctl daemon-reload
 systemctl start ppeelink
 systemctl enable ppeelink
 echo "服务已启动并已设置为开机启动"
-echo "默认账号admin 密码123456 默认端口8000（可在 /usr/local/bin/ppeelink/db/config.yaml 修改）"
+echo "新装默认监听 127.0.0.1:8000。管理员为 admin，从安装目录 db/initial-admin-password 私下读取随机初始密码，首次登录后修改。"
 
 # 下载menu.sh并设置权限
 curl -o /usr/bin/ppeelink -H "Cache-Control: no-cache" -H "Pragma: no-cache" "$REPO_RAW/menu.sh"
