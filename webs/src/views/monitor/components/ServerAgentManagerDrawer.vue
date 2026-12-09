@@ -1,9 +1,15 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { Refresh } from "@element-plus/icons-vue";
+import { Download, Refresh } from "@element-plus/icons-vue";
 import { EmptyState, StatusDot, UiButton, UiDrawer, UiTag } from "@/ui";
-import { updateMonitorAgent, type MonitorItem } from "@/api/monitor";
+import {
+  getRemoteAgentRelease,
+  syncRemoteAgentRelease,
+  updateMonitorAgent,
+  type MonitorItem,
+  type RemoteAgentReleaseInfo,
+} from "@/api/monitor";
 import {
   listProxyServers,
   migrateProxyServerURL,
@@ -57,6 +63,46 @@ const savingPolicy = ref(false);
 // Card 4: Native Unlock Matrix
 const checkingUnlock = ref(false);
 const batchUpgrading = ref(false);
+
+// GitHub Release Sync
+const remoteRelease = ref<RemoteAgentReleaseInfo | null>(null);
+const checkingRemote = ref(false);
+const syncingRemote = ref(false);
+
+async function checkRemoteRelease(force = false) {
+  if (checkingRemote.value) return;
+  checkingRemote.value = true;
+  try {
+    const { data } = await getRemoteAgentRelease(force);
+    remoteRelease.value = data || null;
+  } catch {
+    // Non-fatal: local release remains usable even if GitHub is unreachable
+  } finally {
+    checkingRemote.value = false;
+  }
+}
+
+async function handleSyncGitHub() {
+  if (syncingRemote.value) return;
+  syncingRemote.value = true;
+  try {
+    const { data } = await syncRemoteAgentRelease();
+    ElMessage.success(
+      `已从 GitHub 同步 Server Agent v${data?.version || ""} 并完成 SHA256 校验`
+    );
+    emit("refresh");
+    await checkRemoteRelease(true);
+  } catch (err: any) {
+    ElMessage.error(err?.message || "从 GitHub 同步 Agent 发行包失败");
+  } finally {
+    syncingRemote.value = false;
+  }
+}
+
+function handleRefreshAll() {
+  emit("refresh");
+  void checkRemoteRelease(true);
+}
 
 const onlineItems = computed(() => props.items.filter((i) => i.online));
 const updatableItems = computed(() =>
@@ -130,6 +176,7 @@ watch(
         migrateUrl.value = window.location.origin;
       }
       void loadProxyState();
+      void checkRemoteRelease(false);
     }
   }
 );
@@ -328,11 +375,32 @@ function formatPillText(it: ServerUnlockItem) {
           </div>
           <div class="fleet-head-actions">
             <UiButton
+              :variant="remoteRelease?.hasUpdate ? 'primary' : 'ghost'"
+              size="sm"
+              :icon="Download"
+              :loading="syncingRemote"
+              :disabled="checkingRemote"
+              :title="
+                remoteRelease?.error
+                  ? remoteRelease.error
+                  : remoteRelease?.remoteVersion
+                    ? `GitHub 最新: v${remoteRelease.remoteVersion}`
+                    : '从 GitHub Releases 拉取最新 Agent 发行包'
+              "
+              @click="handleSyncGitHub"
+            >
+              {{
+                remoteRelease?.hasUpdate && remoteRelease.remoteVersion
+                  ? `拉取 GitHub v${remoteRelease.remoteVersion}`
+                  : "同步 GitHub"
+              }}
+            </UiButton>
+            <UiButton
               variant="ghost"
               size="sm"
               :icon="Refresh"
-              :loading="checkingAgents"
-              @click="emit('refresh')"
+              :loading="checkingAgents || checkingRemote"
+              @click="handleRefreshAll"
             >
               刷新
             </UiButton>

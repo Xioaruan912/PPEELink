@@ -23,6 +23,8 @@ func Monitors(r *gin.Engine) {
 		g.POST("/delete", api.MonitorDelete)
 		g.POST("/reset-token", api.MonitorResetToken)
 		g.POST("/update-agent", api.MonitorUpdateAgent)
+		g.GET("/agent-release/remote", api.AgentReleaseRemoteStatus)
+		g.POST("/agent-release/sync", api.AgentReleaseSyncFromGitHub)
 		g.POST("/ssh/ticket", api.MonitorSSHTicket)
 		g.GET("/ssh/sessions", api.MonitorTerminalSessions)
 		g.POST("/ssh/sessions", api.MonitorTerminalSessions)

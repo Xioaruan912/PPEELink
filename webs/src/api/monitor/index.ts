@@ -199,3 +199,40 @@ export const prepareTerminal = (id: number) =>
     params: { id },
     timeout: 250000,
   });
+
+export interface RemoteAgentReleaseInfo {
+  repo: string;
+  localVersion: string;
+  remoteVersion: string;
+  remoteTag?: string;
+  releaseUrl?: string;
+  publishedAt?: string;
+  hasUpdate: boolean;
+  signatureRequired: boolean;
+  error?: string;
+}
+
+export interface SyncAgentReleaseResult {
+  version: string;
+  previousVersion: string;
+  tag: string;
+  syncedFiles: string[];
+  syncedAt: string;
+}
+
+export function getRemoteAgentRelease(refresh = false) {
+  return request<RemoteAgentReleaseInfo>({
+    url: "/api/v1/monitors/agent-release/remote",
+    method: "get",
+    params: refresh ? { refresh: "1" } : undefined,
+    timeout: 20000,
+  });
+}
+
+export function syncRemoteAgentRelease() {
+  return request<SyncAgentReleaseResult>({
+    url: "/api/v1/monitors/agent-release/sync",
+    method: "post",
+    timeout: 150000,
+  });
+}

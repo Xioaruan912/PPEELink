@@ -79,6 +79,8 @@ func requiredScope(method, path string) string {
 		"GET /api/v1/monitors/ssh/sessions",
 		"POST /api/v1/monitors/ssh/sessions",
 		"POST /api/v1/monitors/ssh/ticket",
+		"GET /api/v1/monitors/agent-release/remote",
+		"POST /api/v1/monitors/agent-release/sync",
 		"POST /api/v1/monitors/update-agent",
 		"POST /api/v1/network/throughput/cancel",
 		"POST /api/v1/network/throughput/create",
