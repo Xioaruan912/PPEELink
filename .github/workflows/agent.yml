@@ -46,10 +46,13 @@ jobs:
           name: ppeelink-agent
           path: dist
       - name: Optional Ed25519 sign release manifest
-        if: ${{ secrets.AGENT_RELEASE_PRIVATE_KEY != '' }}
         env:
           AGENT_RELEASE_PRIVATE_KEY: ${{ secrets.AGENT_RELEASE_PRIVATE_KEY }}
         run: |
+          if [ -z "$AGENT_RELEASE_PRIVATE_KEY" ]; then
+            echo "No AGENT_RELEASE_PRIVATE_KEY secret configured; skipping signature."
+            exit 0
+          fi
           printf '%s\n' "$AGENT_RELEASE_PRIVATE_KEY" > /tmp/release-private.pem
           chmod 600 /tmp/release-private.pem
           openssl pkeyutl -sign -rawin -inkey /tmp/release-private.pem -in dist/release.json -out dist/release.json.sig
