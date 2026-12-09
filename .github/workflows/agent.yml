@@ -5,6 +5,7 @@ on:
     tags: ['agent-v*']
   pull_request:
     branches: [agent]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -25,10 +26,53 @@ jobs:
       - name: Unit and protocol tests
         run: |
           go test . ./agentversion ./certpin ./monitorcore ./relaycore ./terminalcore ./throughputcore ./tracecore
-          go test ./xraycore -run 'TestExecutableHash|TestUpdate|TestStats'
+          go test ./xraycore -run 'TestExecutableHash|TestUpdate|TestStats|TestAccountTrafficSpool'
       - name: Build independent Linux artifacts
         run: ./build.sh
       - uses: actions/upload-artifact@v4
         with:
           name: ppeelink-agent
           path: dist/
+
+  publish-release:
+    needs: verify-and-build
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/agent' || startsWith(github.ref, 'refs/tags/agent-v'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ppeelink-agent
+          path: dist
+      - name: Optional Ed25519 sign release manifest
+        if: ${{ secrets.AGENT_RELEASE_PRIVATE_KEY != '' }}
+        env:
+          AGENT_RELEASE_PRIVATE_KEY: ${{ secrets.AGENT_RELEASE_PRIVATE_KEY }}
+        run: |
+          printf '%s\n' "$AGENT_RELEASE_PRIVATE_KEY" > /tmp/release-private.pem
+          chmod 600 /tmp/release-private.pem
+          openssl pkeyutl -sign -rawin -inkey /tmp/release-private.pem -in dist/release.json -out dist/release.json.sig
+          rm -f /tmp/release-private.pem
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(jq -r '.version' dist/release.json)
+          if [ -z "$VERSION" ] || [ "$VERSION" = "null" ]; then
+            echo "Invalid version in dist/release.json"
+            exit 1
+          fi
+          TAG="agent-v${VERSION}"
+          FILES=(dist/agent-linux-amd64 dist/agent-linux-arm64 dist/agent-linux-armv7 dist/release.json)
+          if [ -f dist/release.json.sig ]; then
+            FILES+=(dist/release.json.sig)
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+          else
+            gh release create "$TAG" "${FILES[@]}" \
+              --target "$GITHUB_SHA" \
+              --title "Server Agent v${VERSION}" \
+              --notes "Automated Server Agent v${VERSION} release (linux/amd64, linux/arm64, linux/arm) with SHA-256 manifest."
+          fi
