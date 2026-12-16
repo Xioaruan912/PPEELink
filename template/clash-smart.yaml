@@ -2,18 +2,31 @@ allow-lan: true
 dns:
     default-nameserver:
         - 223.5.5.5
-        - 223.6.6.6
+        - 119.29.29.29
     enable: true
     enhanced-mode: fake-ip
     fake-ip-filter:
-        - '*'
         - +.lan
+        - +.local
+        - +.icloud.com
+        - +.icloud.com.cn
+        - +.icloud-content.com
+        - +.apple-cloudkit.com
+        - +.push.apple.com
+        - +.apple.com
+        - +.mp.microsoft.com
+        - +.windowsupdate.com
+        - +.update.microsoft.com
+        - +.msftconnecttest.com
+        - +.msftncsi.com
+        - time.*.com
+        - ntp.*.com
     fake-ip-range: 28.0.0.1/8
     ipv6: false
     listen: 0.0.0.0:1053
     nameserver:
-        - https://223.5.5.5/dns-query
-        - https://223.6.6.6/dns-query
+        - https://doh.pub/dns-query
+        - https://dns.alidns.com/dns-query
     prefer-h3: true
 external-controller: 127.0.0.1:9090
 find-process-mode: strict
@@ -82,6 +95,14 @@ rule-providers:
         proxy: 日常使用
         type: http
         url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Anthropic/Anthropic.yaml
+    Apple:
+        behavior: classical
+        format: yaml
+        interval: 86400
+        path: ./rules/Apple.yaml
+        proxy: 日常使用
+        type: http
+        url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Apple/Apple.yaml
     China:
         behavior: classical
         format: yaml
@@ -154,6 +175,14 @@ rule-providers:
         proxy: 日常使用
         type: http
         url: https://kelee.one/Tool/Clash/Rule/LAN_SPLITTER.yaml
+    Microsoft:
+        behavior: classical
+        format: yaml
+        interval: 86400
+        path: ./rules/Microsoft.yaml
+        proxy: 日常使用
+        type: http
+        url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Microsoft/Microsoft.yaml
     Netflix:
         behavior: classical
         format: yaml
@@ -219,11 +248,40 @@ rule-providers:
         type: http
         url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Xbox/Xbox.yaml
 rules:
+    # iCloud for Windows & Apple 认证/推送强制直连（避免 401 / -25300）
+    - PROCESS-NAME,iCloudPhotos.exe,DIRECT
+    - PROCESS-NAME,iCloudDrive.exe,DIRECT
+    - PROCESS-NAME,iCloudCKKS.exe,DIRECT
+    - PROCESS-NAME,iCloudHome.exe,DIRECT
+    - PROCESS-NAME,ApplePhotoStreams.exe,DIRECT
+    - PROCESS-NAME,iCloudServices.exe,DIRECT
+    - PROCESS-NAME,APSDaemon.exe,DIRECT
+    - DOMAIN-SUFFIX,icloud.com.cn,DIRECT
+    - DOMAIN-SUFFIX,icloud.com,DIRECT
+    - DOMAIN-SUFFIX,icloud-content.com,DIRECT
+    - DOMAIN-SUFFIX,apple-cloudkit.com,DIRECT
+    - DOMAIN-SUFFIX,push.apple.com,DIRECT
+    - DOMAIN-SUFFIX,cdn-apple.com,DIRECT
+    - DOMAIN-SUFFIX,gsas.apple.com,DIRECT
+    - DOMAIN-SUFFIX,idmsa.apple.com,DIRECT
+    # Microsoft Store & Windows Update 强制直连
+    - PROCESS-NAME,WinStore.App.exe,DIRECT
+    - PROCESS-NAME,StoreDesktopExtension.exe,DIRECT
+    - DOMAIN-SUFFIX,mp.microsoft.com,DIRECT
+    - DOMAIN-SUFFIX,windowsupdate.com,DIRECT
+    - DOMAIN-SUFFIX,update.microsoft.com,DIRECT
+    - DOMAIN-SUFFIX,msftconnecttest.com,DIRECT
+    - DOMAIN-SUFFIX,msftncsi.com,DIRECT
     - RULE-SET,Advertising,REJECT
     - RULE-SET,LAN,DIRECT
     - RULE-SET,Direct,DIRECT
     - RULE-SET,ESET_China,DIRECT
     - RULE-SET,115,DIRECT
+    # 保护需走代理的 AI 与 GitHub 域名，避免被 Microsoft 规则集误直连
+    - DOMAIN-SUFFIX,copilot.microsoft.com,AI
+    - DOMAIN-SUFFIX,githubcopilot.com,AI
+    - DOMAIN-SUFFIX,github.com,日常使用
+    - DOMAIN-SUFFIX,githubusercontent.com,日常使用
     - RULE-SET,OpenAI,AI
     - RULE-SET,Claude,AI
     - RULE-SET,Anthropic,AI
@@ -231,6 +289,8 @@ rules:
     - RULE-SET,Google,AI
     - RULE-SET,Reddit,AI
     - RULE-SET,Whatsapp,AI
+    - RULE-SET,Apple,DIRECT
+    - RULE-SET,Microsoft,DIRECT
     - RULE-SET,Netflix,日常使用
     - RULE-SET,Disney,日常使用
     - RULE-SET,TikTok,日常使用
